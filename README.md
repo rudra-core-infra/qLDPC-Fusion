@@ -1,5 +1,36 @@
 # qLDPC-Fusion v7.1.0 — PanDEMonium-FEED + 4-Stage Hybrid Fusion qLDPC Decoder (Pure C++20)
 
+[[https://github.com/rudra-core-infra/qLDPC-Fusion/actions/workflows/ci.yml/badge.svg]](https://github.com/rudra-core-infra/qLDPC-Fusion/actions/workflows/ci.yml)
+[[https://img.shields.io/pypi/v/qldpc-fusion.svg]](https://pypi.org/project/qldpc-fusion/)
+[[https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg]](LICENSE)
+
+### Quickstart (Python / Sinter)
+
+```bash
+pip install qldpc-fusion
+```
+
+```python
+import sinter, qldpc_fusion
+
+stats = sinter.collect(
+    tasks=tasks,
+    decoders=["qldpc_fusion_feed", "qldpc_fusion_challenge"],
+    custom_decoders=qldpc_fusion.custom_decoders(),
+)
+```
+
+### Circuit-Level `qldpc-memory` Benchmarks (`v7.1.0` PanDEMonium-FEED, 1T AVX-512F)
+
+Early single-threaded runs on AMD Ryzen 5 8600G (`1,000` pooled X+Z shots per code, `seed=20261227`; larger 10k+ sweeps in progress) compared against official Unitary Foundation Decoder Challenge v0.1.0 `#1 baseline-relaybp`:
+
+| Code (Circuit-Level) | `qldpc_fusion_feed` (1T) | `qldpc_fusion_challenge` (1T) | `#1 baseline-relaybp` (v0.1.0) |
+| :--- | :--- | :--- | :--- |
+| **`72-12-6` (`p=0.004`)** | **1.50%** (`135.8 ms`) | **1.30%** (`274.4 ms`) | 2.08% (`130.7 ms`) |
+| **`56-6-7` (`p=0.004`)** | 1.90% (`137.4 ms`) | **0.70%** (`298.6 ms`) | 0.76% (`123.0 ms`) |
+| **`48-4-7` (`p=0.0035`)** | **0.80%** (`126.3 ms`) | **0.40%** (`325.6 ms`) | 1.01% (`118.1 ms`) |
+
+
 Standalone, zero-dependency C++20 real-time CPU decoder targeting x86-64 Linux/WSL (`-O3 -march=native` or `QLDPC_PORTABLE=1`), fusing the **v5.0.0 Interleaved PanDEMonium Flooding AVX-512F FP32 BP + OSD-CS + Coset LSE + Residual Beam-A*** generator with **FEED Stages 2–4** (*Free Energy Estimator for Decoding*, arXiv:2612.35012, Section III.3 Hybrid-FEED): offline Zobrist hash weight-3/weight-4 DEM stabilizer discovery, zero-alloc greedy valley descent before scoring/consensus, disjoint-fragment recombination, and low-temperature Free Energy class selection ($F_\ell = E_\ell - S_\ell$), alongside lock-free `std::thread` multi-core batch execution, bit-parallel 64-bit GF(2) Stage-3b OSD-0/OSD-CS, a **Cluster-Norm Confidence Switching Gate** (arXiv:2611.21906), native Stim `.b8` binary I/O, a C ABI shared library (`libqldpc_fusion.so`), a pip-installable zero-dependency Python/Sinter package (`python/qldpc_fusion/` + `scripts/qldpc_sinter.py`), and overlapping sliding-window multi-round decoding.
 
 ## Forensic Analysis of Phase-1/2/3/4 Bottlenecks
