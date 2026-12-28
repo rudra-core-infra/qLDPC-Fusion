@@ -1,0 +1,4 @@
+include LICENSE README.md Makefile CMakeLists.txt CITATION.cff
+recursive-include include *
+recursive-include src *
+recursive-include scripts *.py

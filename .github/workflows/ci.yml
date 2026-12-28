@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Release & Shared Library
+        run: make -j && make shared
+      - name: Run C++20 Unit Tests
+        run: make test
+      - name: Run Python Sinter Self-Test & End-to-End Verification
+        run: |
+          python3 scripts/qldpc_sinter.py --self-test
+          python3 scripts/verify.py
+      - name: Verify Portable x86-64 Wheel Build (No -march=native)
+        run: QLDPC_PORTABLE=1 make clean shared

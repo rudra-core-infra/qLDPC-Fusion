@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you use qLDPC-Fusion in your research or benchmarks, please cite it using the metadata below."
+title: "qLDPC-Fusion: Ultra-Low-Latency C++20 4-Stage Hybrid Fusion qLDPC Decoder"
+version: 7.1.0
+date-released: 2026-12-27
+license: AGPL-3.0-only
+repository-code: "https://github.com/rudra-core-infra/qLDPC-Fusion"
+authors:
+  - family-names: Kumar
+    given-names: Roshan
+    affiliation: rudra-core-infra
+keywords:
+  - quantum error correction
+  - qLDPC
+  - bivariate bicycle codes
+  - belief propagation
+  - relay BP
+  - ordered statistics decoding
+  - Stim
+  - Sinter

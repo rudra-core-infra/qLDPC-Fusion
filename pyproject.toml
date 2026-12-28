@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qldpc-fusion"
+version = "7.1.0"
+description = "Zero-dependency C++20 PanDEMonium-FEED & 4-stage hybrid fusion qLDPC / circuit-level DEM decoder with Stim/Sinter integration."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "AGPL-3.0-only"
+authors = [
+    {name = "Roshan Kumar", email = "roshansingh11yt@gmail.com"},
+]
+keywords = ["quantum-error-correction", "qldpc", "ldpc", "belief-propagation", "feed", "free-energy", "osd", "stim", "sinter"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/rudra-core-infra/qLDPC-Fusion"
+Repository = "https://github.com/rudra-core-infra/qLDPC-Fusion"
+
+[tool.setuptools]
+package-dir = {"" = "python"}
+packages = ["qldpc_fusion"]
+include-package-data = true
+
+[tool.setuptools.package-data]
+qldpc_fusion = ["*.so"]
