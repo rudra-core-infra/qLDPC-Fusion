@@ -20,15 +20,17 @@ stats = sinter.collect(
 )
 ```
 
-### Circuit-Level `qldpc-memory` Benchmarks (`v7.1.0` PanDEMonium-FEED, 1T AVX-512F)
+### Circuit-Level `qldpc-memory` Benchmarks (`v7.1.0` PanDEMonium-FEED, 10,000 Pooled X+Z Shots)
 
-Early single-threaded runs on AMD Ryzen 5 8600G (`1,000` pooled X+Z shots per code, `seed=20261227`; larger 10k+ sweeps in progress) compared against official Unitary Foundation Decoder Challenge v0.1.0 `#1 baseline-relaybp`:
+Verified on AMD Ryzen 5 8600G (AVX-512F, `qldpc_bench --batch-b8 --threads 8`, `5,000 X + 5,000 Z = 10,000` pooled shots per code, `100.000%` convergence across all 60,000 shots) compared against official Unitary Foundation Decoder Challenge v0.1.0 `#1 baseline-relaybp`:
 
-| Code (Circuit-Level) | `qldpc_fusion_feed` (1T) | `qldpc_fusion_challenge` (1T) | `#1 baseline-relaybp` (v0.1.0) |
+| Code (Circuit-Level) | `qldpc_fusion_feed` (10k shots, 95% CI) | `qldpc_fusion_challenge` (10k shots, 95% CI) | `#1 baseline-relaybp` (v0.1.0, 95% CI) |
 | :--- | :--- | :--- | :--- |
-| **`72-12-6` (`p=0.004`)** | **1.50%** (`135.8 ms`) | **1.30%** (`274.4 ms`) | 2.08% (`130.7 ms`) |
-| **`56-6-7` (`p=0.004`)** | 1.90% (`137.4 ms`) | **0.70%** (`298.6 ms`) | 0.76% (`123.0 ms`) |
-| **`48-4-7` (`p=0.0035`)** | **0.80%** (`126.3 ms`) | **0.40%** (`325.6 ms`) | 1.01% (`118.1 ms`) |
+| **`72-12-6` (`p=0.004`)** | **1.77%** (`177/10k`, `[1.53%, 2.05%]`) | **1.23%** (`123/10k`, `[1.03%, 1.47%]`) | 2.08% (`[1.88%, 2.31%]`) |
+| **`56-6-7` (`p=0.004`)** | 1.39% (`139/10k`, `[1.18%, 1.64%]`) | **0.75%** (`75/10k`, `[0.60%, 0.94%]`) | 0.76% (`[0.65%, 0.89%]`) |
+| **`48-4-7` (`p=0.0035`)** | 1.38% (`138/10k`, `[1.17%, 1.63%]`) | **0.67%** (`67/10k`, `[0.53%, 0.85%]`) | 1.01% (`[0.91%, 1.12%]`) |
+
+> Per-basis `qldpc_fusion_challenge` rates (`5,000` shots each): `72-12-6` X `1.26%` / Z `1.20%`; `56-6-7` X `0.80%` / Z `0.70%`; `48-4-7` X `0.70%` / Z `0.64%`.
 
 
 Standalone, zero-dependency C++20 real-time CPU decoder targeting x86-64 Linux/WSL (`-O3 -march=native` or `QLDPC_PORTABLE=1`), fusing the **v5.0.0 Interleaved PanDEMonium Flooding AVX-512F FP32 BP + OSD-CS + Coset LSE + Residual Beam-A*** generator with **FEED Stages 2–4** (*Free Energy Estimator for Decoding*, arXiv:2612.35012, Section III.3 Hybrid-FEED): offline Zobrist hash weight-3/weight-4 DEM stabilizer discovery, zero-alloc greedy valley descent before scoring/consensus, disjoint-fragment recombination, and low-temperature Free Energy class selection ($F_\ell = E_\ell - S_\ell$), alongside lock-free `std::thread` multi-core batch execution, bit-parallel 64-bit GF(2) Stage-3b OSD-0/OSD-CS, a **Cluster-Norm Confidence Switching Gate** (arXiv:2611.21906), native Stim `.b8` binary I/O, a C ABI shared library (`libqldpc_fusion.so`), a pip-installable zero-dependency Python/Sinter package (`python/qldpc_fusion/` + `scripts/qldpc_sinter.py`), and overlapping sliding-window multi-round decoding.
