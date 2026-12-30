@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Pure-stdlib Python ctypes wrapper for libqldpc_fusion.so implementing the
-Google Stim + Sinter Decoder / CompiledDecoder interface (v7.1.0).
+Google Stim + Sinter Decoder / CompiledDecoder interface (v7.1.1).
 
 Single source of truth lives in `python/qldpc_fusion/sinter_decoder.py`.
 This module re-exports everything for direct script/harness usage.
@@ -43,10 +43,10 @@ def _self_test() -> int:
     lib = _LibHandle.load()
     ver = lib.qldpc_version().decode("utf-8")
     isa = lib.qldpc_simd_isa().decode("utf-8")
-    assert ver == "7.1.0", f"Expected version 7.1.0, got {ver}"
+    assert ver == "7.1.1", f"Expected version 7.1.1, got {ver}"
     print(f"Loaded libqldpc_fusion.so version {ver} (SIMD={isa})")
 
-    # Verify v7.1.0 defaults, feed, realtime, challenge, and nuclear presets.
+    # Verify v7.1.1 defaults, feed, realtime, challenge, and nuclear presets.
     dcfg = lib.qldpc_default_config()
     fcfg = lib.qldpc_feed_config()
     rcfg = lib.qldpc_realtime_config()

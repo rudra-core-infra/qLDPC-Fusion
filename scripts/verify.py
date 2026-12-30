@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-End-to-end verification suite for qLDPC-Fusion v7.1.0:
+End-to-end verification suite for qLDPC-Fusion v7.1.1:
   1. Verifies libqldpc_fusion.so C ABI exports (version, SIMD ISA, feed/realtime/challenge/nuclear
      presets, DEM/CSR, decode_one, decode_batch_mt).
   2. Verifies scripts/qldpc_sinter.py & python/qldpc_fusion drop-in Stim/Sinter Decoder &
@@ -34,10 +34,10 @@ def verify_c_api_and_sinter() -> None:
     lib = qs._LibHandle.load(SO_PATH)
     ver = lib.qldpc_version().decode("utf-8")
     isa = lib.qldpc_simd_isa().decode("utf-8")
-    assert ver == "7.1.0", f"Unexpected version: {ver}"
+    assert ver == "7.1.1", f"Unexpected version: {ver}"
     print(f"[PASS] libqldpc_fusion.so loaded (version={ver}, SIMD={isa})")
 
-    # Verify v7.1.0 PanDEMonium-FEED, Flooding, Interleaved Racing, Confidence Gate, Coset LSE, and Beam-A* presets
+    # Verify v7.1.1 PanDEMonium-FEED, Flooding, Interleaved Racing, Confidence Gate, Coset LSE, and Beam-A* presets
     dcfg = lib.qldpc_default_config()
     fcfg = lib.qldpc_feed_config()
     rcfg = lib.qldpc_realtime_config()
@@ -192,7 +192,7 @@ def verify_c_api_and_sinter() -> None:
             text=True,
         )
         rep = json.loads(proc.stdout[proc.stdout.find("{") :])
-        assert rep["version"] == "7.1.0"
+        assert rep["version"] == "7.1.1"
         assert rep["shots"] == 200 and rep["convergence_pct"] == 100.0
         cli_bytes = out_cli.read_bytes()
         assert len(cli_bytes) == 200
@@ -341,8 +341,8 @@ def verify_c_api_and_sinter() -> None:
     sys.path.insert(0, str(ROOT / "python"))
     import qldpc_fusion  # noqa: E402
 
-    assert qldpc_fusion.__version__ == "7.1.0"
-    assert qldpc_fusion.version(SO_PATH) == "7.1.0"
+    assert qldpc_fusion.__version__ == "7.1.1"
+    assert qldpc_fusion.version(SO_PATH) == "7.1.1"
     assert set(qldpc_fusion.custom_decoders(lib_path=SO_PATH).keys()) == {
         "qldpc_fusion",
         "qldpc_fusion_window",
@@ -356,7 +356,7 @@ def verify_c_api_and_sinter() -> None:
 
 def main() -> int:
     verify_c_api_and_sinter()
-    print("\nALL v7.1.0 VERIFICATION CHECKS PASSED!")
+    print("\nALL v7.1.1 VERIFICATION CHECKS PASSED!")
     return 0
 
 

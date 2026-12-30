@@ -676,18 +676,14 @@ int run_batch_b8_mode(const StimDEM& dem,
     }
 
     const std::uint64_t base_seed = opts.decoder.relay.seed;
-    constexpr std::uint64_t kSeedSalt = 0x9E3779B97F4A7C15ULL;
 
     auto run_worker = [&](BatchWorker& w) noexcept {
         std::size_t l_conv = 0;
         std::size_t l_errs = 0;
         for (std::size_t s = w.begin_s; s < w.end_s; ++s) {
             b8_unpack_shot(dets.shot(s), nd, w.syn_buf);
-            const std::uint64_t s_seed = (opts.decoder.accuracy_mode || opts.decoder.ensemble_size > 1u || opts.decoder.enable_feed)
-                ? base_seed
-                : (base_seed ^ (static_cast<std::uint64_t>(s) * kSeedSalt));
-            if (w.win_dec) w.win_dec->reseed(s_seed);
-            else w.full_dec->reseed(s_seed);
+            if (w.win_dec) w.win_dec->reseed(base_seed);
+            else w.full_dec->reseed(base_seed);
 
             const auto t0 = std::chrono::steady_clock::now();
             bool conv = false;
