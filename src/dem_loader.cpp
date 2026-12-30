@@ -4,8 +4,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <limits>
 #include <sstream>
@@ -98,15 +100,21 @@ double parse_prob_in_parens(std::string_view tok, std::size_t line_no) {
                                  ": expected error(p), got '" + std::string(tok) + "'");
     }
     const std::string p_str(trim_view(tok.substr(lpar + 1, rpar - lpar - 1)));
-    std::size_t idx = 0;
-    double p = 0.0;
-    try {
-        p = std::stod(p_str, &idx);
-    } catch (const std::exception&) {
+    if (p_str.empty()) {
         throw std::runtime_error("DEM line " + std::to_string(line_no) +
                                  ": invalid probability '" + p_str + "'");
     }
-    if (idx != p_str.size() || !std::isfinite(p) || p < 0.0 || p > 1.0) {
+    errno = 0;
+    char* endp = nullptr;
+    const double p = std::strtod(p_str.c_str(), &endp);
+    if (endp != p_str.c_str() + p_str.size()) {
+        throw std::runtime_error("DEM line " + std::to_string(line_no) +
+                                 ": invalid probability '" + p_str + "'");
+    }
+    if (errno == ERANGE && p == 0.0) {
+        return 0.0; // Subnormal underflow (e.g. 1e-400) -> exact 0 probability.
+    }
+    if (errno == ERANGE || !std::isfinite(p) || p < 0.0 || p > 1.0) {
         throw std::runtime_error("DEM line " + std::to_string(line_no) +
                                  ": probability out of [0,1]: '" + p_str + "'");
     }
@@ -147,7 +155,12 @@ struct ParseState {
         } else {
             // Independent XOR probability combination (Stim canonical semantics).
             const double p1 = it->second;
-            it->second = p1 * (1.0 - p) + p * (1.0 - p1);
+            const double merged = p1 * (1.0 - p) + p * (1.0 - p1);
+            if (merged <= 0.0) {
+                mech_probs.erase(it);
+            } else {
+                it->second = merged;
+            }
         }
     }
 };
@@ -211,18 +224,27 @@ void execute_dem_block(const std::vector<DemLine>& lines,
                         execute_dem_block(inline_lines, 0, inline_lines.size(), st, depth + 1);
                     }
                 }
+                const std::string_view trailing = trim_view(line.substr(inline_close + 1));
+                if (!trailing.empty()) {
+                    const std::vector<DemLine> trailing_lines = { DemLine{line_no, trailing} };
+                    execute_dem_block(trailing_lines, 0, trailing_lines.size(), st, depth + 1);
+                }
                 continue;
             }
 
             // Multi-line repeat block: find matching closing '}' across subsequent lines.
             std::size_t close_idx = end;
+            std::size_t close_col = std::string_view::npos;
             for (std::size_t j = i + 1; j < end; ++j) {
-                for (char ch : lines[j].text) {
+                const std::string_view ltxt = lines[j].text;
+                for (std::size_t c = 0; c < ltxt.size(); ++c) {
+                    const char ch = ltxt[c];
                     if (ch == '{') ++nesting;
                     else if (ch == '}') {
                         --nesting;
                         if (nesting == 0) {
                             close_idx = j;
+                            close_col = c;
                             break;
                         }
                     }
@@ -233,8 +255,7 @@ void execute_dem_block(const std::vector<DemLine>& lines,
                 throw std::runtime_error("DEM line " + std::to_string(line_no) + ": unclosed repeat block");
             }
             const std::string_view tail_after_open = trim_view(line.substr(brace_pos + 1));
-            const std::string_view head_before_close = trim_view(lines[close_idx].text.substr(
-                0, lines[close_idx].text.find('}') == std::string_view::npos ? 0 : lines[close_idx].text.find('}')));
+            const std::string_view head_before_close = trim_view(lines[close_idx].text.substr(0, close_col));
             std::vector<DemLine> tail_line;
             if (!tail_after_open.empty()) tail_line.push_back(DemLine{line_no, tail_after_open});
             std::vector<DemLine> head_line;
@@ -243,6 +264,11 @@ void execute_dem_block(const std::vector<DemLine>& lines,
                 if (!tail_line.empty()) execute_dem_block(tail_line, 0, 1, st, depth + 1);
                 execute_dem_block(lines, i + 1, close_idx, st, depth + 1);
                 if (!head_line.empty()) execute_dem_block(head_line, 0, 1, st, depth + 1);
+            }
+            const std::string_view trailing = trim_view(lines[close_idx].text.substr(close_col + 1));
+            if (!trailing.empty()) {
+                const std::vector<DemLine> trailing_lines = { DemLine{lines[close_idx].line_no, trailing} };
+                execute_dem_block(trailing_lines, 0, trailing_lines.size(), st, depth + 1);
             }
             i = close_idx;
             continue;
@@ -285,7 +311,14 @@ void execute_dem_block(const std::vector<DemLine>& lines,
                 while (t < rest.size() && !std::isspace(static_cast<unsigned char>(rest[t]))) ++t;
                 const std::string_view tok = rest.substr(p, t - p);
                 if (!tok.empty() && (tok[0] == 'D' || tok[0] == 'd')) {
-                    const std::uint64_t d = st.det_offset + parse_u64_strict(tok.substr(1), line_no, "detector id");
+                    const std::uint64_t raw_d = parse_u64_strict(tok.substr(1), line_no, "detector id");
+                    if (st.det_offset > std::numeric_limits<std::uint64_t>::max() - raw_d) {
+                        throw std::overflow_error("DEM line " + std::to_string(line_no) + ": detector id overflow");
+                    }
+                    const std::uint64_t d = st.det_offset + raw_d;
+                    if (d >= static_cast<std::uint64_t>(kInvalidIndex)) {
+                        throw std::overflow_error("DEM line " + std::to_string(line_no) + ": detector id exceeds Index");
+                    }
                     if (d + 1ULL > st.max_det_plus1) st.max_det_plus1 = d + 1ULL;
                 }
                 p = t;
@@ -303,6 +336,9 @@ void execute_dem_block(const std::vector<DemLine>& lines,
                 const std::string_view tok = rest.substr(p, t - p);
                 if (!tok.empty() && (tok[0] == 'L' || tok[0] == 'l')) {
                     const std::uint64_t l = parse_u64_strict(tok.substr(1), line_no, "observable id");
+                    if (l >= static_cast<std::uint64_t>(kInvalidIndex)) {
+                        throw std::overflow_error("DEM line " + std::to_string(line_no) + ": observable id exceeds Index");
+                    }
                     if (l + 1ULL > st.max_obs_plus1) st.max_obs_plus1 = l + 1ULL;
                 }
                 p = t;
@@ -392,7 +428,16 @@ StimDEM StimDEM::parse_text(std::string_view text, std::string_view name, Scalar
     ParseState st;
     execute_dem_block(lines, 0, lines.size(), st);
 
-    if (st.mech_order.empty() || st.max_det_plus1 == 0) {
+    std::vector<std::pair<MechKey, double>> active_mechs;
+    active_mechs.reserve(st.mech_probs.size());
+    for (MechKey& k : st.mech_order) {
+        auto node = st.mech_probs.extract(k);
+        if (!node.empty() && node.mapped() > 0.0) {
+            active_mechs.emplace_back(std::move(node.key()), node.mapped());
+        }
+    }
+
+    if (active_mechs.empty() || st.max_det_plus1 == 0) {
         throw std::runtime_error("DEM '" + std::string(name) + "': no active error mechanisms or detectors found");
     }
 
@@ -400,7 +445,7 @@ StimDEM StimDEM::parse_text(std::string_view text, std::string_view name, Scalar
     dem.name            = std::string(name);
     dem.num_detectors   = static_cast<std::size_t>(st.max_det_plus1);
     dem.num_observables = static_cast<std::size_t>(st.max_obs_plus1);
-    dem.num_mechanisms  = st.mech_order.size();
+    dem.num_mechanisms  = active_mechs.size();
 
     if (dem.num_mechanisms >= static_cast<std::size_t>(kInvalidIndex)) {
         throw std::overflow_error("StimDEM: mechanism count exceeds 32-bit Index range");
@@ -417,8 +462,8 @@ StimDEM StimDEM::parse_text(std::string_view text, std::string_view name, Scalar
     dem.l.data.assign(dem.num_observables * dem.num_mechanisms, 0);
 
     for (std::size_t j = 0; j < dem.num_mechanisms; ++j) {
-        const MechKey& k = st.mech_order[j];
-        const double p = st.mech_probs.at(k);
+        const MechKey& k = active_mechs[j].first;
+        const double p = active_mechs[j].second;
         dem.error_probs[j] = p;
         dem.prior_llrs[j]  = RelayBPDecoder::prob_to_llr(p, llr_clip);
 

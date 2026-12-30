@@ -1,5 +1,6 @@
 #include "qldpc/aligned_buffer.hpp"
 #include "qldpc/b8_io.hpp"
+#include "qldpc/benchmark.hpp"
 #include "qldpc/c_api.h"
 #include "qldpc/css_code.hpp"
 #include "qldpc/decoder.hpp"
@@ -22,6 +23,7 @@
 #include <iostream>
 #include <limits>
 #include <new>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -706,7 +708,7 @@ void test_b8_roundtrip_and_errors() {
 void test_c_api_and_batch_zero_alloc() {
     std::cout << "Running test_c_api_and_batch_zero_alloc...\n";
 
-    check(std::strcmp(qldpc_version(), "7.1.0") == 0, "qldpc_version() returns 7.1.0");
+    check(std::strcmp(qldpc_version(), "7.1.1") == 0, "qldpc_version() returns 7.1.1");
 
     // 1. Error handling across C ABI boundary (no exceptions escape)
     char err_buf[256] = {};
@@ -1019,7 +1021,7 @@ void test_dem_hardening_edge_cases() {
 }
 
 void test_mt_batch_determinism_and_zero_alloc() {
-    check(std::strcmp(qldpc_version(), "7.1.0") == 0, "qldpc_version() reports 7.1.0");
+    check(std::strcmp(qldpc_version(), "7.1.1") == 0, "qldpc_version() reports 7.1.1");
     check(qldpc_simd_isa() != nullptr && std::strlen(qldpc_simd_isa()) > 0, "qldpc_simd_isa() non-empty");
 
     const StimDEM dem = StimDEM::load_file("data/rotated_surface_d5_r5.dem");
@@ -1256,7 +1258,7 @@ void test_osd_cs_zero_alloc_and_weight() {
 void test_shot_order_independence_and_challenge_preset() {
     std::cout << "Running test_shot_order_independence_and_challenge_preset...\n";
 
-    // 1. Verify exact v7.1.0 qldpc_challenge_config() preset values (exact v5.0.0 PanDEMonium + FEED Stages 2-4).
+    // 1. Verify exact v7.1.1 qldpc_challenge_config() preset values (exact v5.0.0 PanDEMonium + FEED Stages 2-4).
     const qldpc_config_t cc = qldpc_challenge_config();
     check(cc.accuracy_mode == 1u, "challenge preset accuracy_mode == 1");
     check(cc.layered_schedule == 0u, "challenge preset layered_schedule == 0 (Flooding fix)");
@@ -1334,7 +1336,7 @@ void test_shot_order_independence_and_challenge_preset() {
 void test_v320_nuclear_preset_and_ensemble() {
     std::cout << "Running test_v320_nuclear_preset_and_ensemble...\n";
 
-    // 1. Verify exact v7.1.0 qldpc_nuclear_config() preset values (exact v5.0.0 PanDEMonium + FEED Stages 2-4).
+    // 1. Verify exact v7.1.1 qldpc_nuclear_config() preset values (exact v5.0.0 PanDEMonium + FEED Stages 2-4).
     const qldpc_config_t nc = qldpc_nuclear_config();
     check(nc.accuracy_mode == 1u, "nuclear preset accuracy_mode == 1");
     check(nc.layered_schedule == 0u, "nuclear preset layered_schedule == 0 (Flooding)");
@@ -2089,7 +2091,7 @@ void test_v500_racing_confidence_gate_and_beam_astar() {
 void test_v700_feed_simd() {
     std::cout << "Running test_v700_feed_simd...\n";
 
-    // 1. Verify exact v7.1.0 C ABI presets (fast, feed, realtime, challenge, nuclear).
+    // 1. Verify exact v7.1.1 C ABI presets (fast, feed, realtime, challenge, nuclear).
     const qldpc_config_t dc = qldpc_default_config();
     const qldpc_config_t fc = qldpc_feed_config();
     const qldpc_config_t rc = qldpc_realtime_config();
@@ -2104,17 +2106,17 @@ void test_v700_feed_simd() {
               fc.pre_iter == 20u && fc.num_sets == 20u && fc.set_max_iter == 25u && fc.stop_nconv == 3u &&
               fc.consensus_early_stop == 2u && fc.osd_cs_order == 4u &&
               fc.astar_beam_width == 16u && fc.astar_max_expansions == 128u,
-          "feed preset matches exact v7.1.0 PanDEMonium-FEED spec (ens=2, race=4, sets=20, v=3)");
+          "feed preset matches exact v7.1.1 PanDEMonium-FEED spec (ens=2, race=4, sets=20, v=3)");
     check(cc.enable_feed == 1u && cc.feed_votes == 5u && cc.layered_schedule == 0u &&
               cc.ensemble_size == 4u && cc.race_slice_legs == 5u &&
               cc.pre_iter == 40u && cc.num_sets == 60u && cc.set_max_iter == 40u && cc.stop_nconv == 10u &&
               cc.consensus_early_stop == 2u && cc.osd_cs_order == 4u && cc.astar_beam_width == 16u,
-          "challenge preset matches exact v7.1.0 spec (v5.0.0 PanDEMonium + FEED Stages 2-4, v=5)");
+          "challenge preset matches exact v7.1.1 spec (v5.0.0 PanDEMonium + FEED Stages 2-4, v=5)");
     check(nc.enable_feed == 1u && nc.feed_votes == 7u && nc.layered_schedule == 0u &&
               nc.ensemble_size == 8u && nc.race_slice_legs == 8u &&
               nc.pre_iter == 60u && nc.num_sets == 120u && nc.set_max_iter == 50u && nc.stop_nconv == 15u &&
               nc.consensus_early_stop == 3u && nc.osd_cs_order == 7u && nc.astar_beam_width == 32u,
-          "nuclear preset matches exact v7.1.0 spec (v5.0.0 PanDEMonium + FEED Stages 2-4, v=7)");
+          "nuclear preset matches exact v7.1.1 spec (v5.0.0 PanDEMonium + FEED Stages 2-4, v=7)");
 
     // 2. Verify fast mode allocates 0 bytes for all FEED plan and workspace buffers.
     const CSSCode bb72 = CSSCode::make_bb_72_12_6();
@@ -2521,6 +2523,797 @@ void test_v700_feed_simd() {
     }
 }
 
+void test_f01_recombine_eviction_syndrome_safety() {
+    // 2 disjoint zero-syndrome components: c0={0,1}, c1={2,3} with syn={1,1}.
+    const TannerGraph tg = TannerGraph::from_edges(
+        2u, 4u, {{0u, 0u}, {0u, 1u}, {1u, 2u}, {1u, 3u}});
+    const std::vector<double> w = {1.0, 10.0, 10.0, 1.5};
+    const std::vector<Bit> syn = {1u, 1u};
+    const std::vector<Index> obs_ptr = {0u, 0u, 1u, 1u, 2u};
+    const std::vector<Index> obs_idx = {0u, 0u};
+
+    FeedPlan plan;
+    plan.build(tg, 1u, obs_ptr, obs_idx, 0xF01ULL);
+
+    FeedWorkspace fws;
+    fws.allocate(4u, 2u, 1u, true);
+    fws.reset_for_shot();
+    // Force tight pool so Direction A insertion immediately evicts parent B (or parent A on later ib).
+    fws.pool_cap = 2u;
+
+    const std::vector<Bit> ea = {1u, 0u, 1u, 0u}; // syn {1,1}, E=11.0 (class 0 saddle, slot 0)
+    const std::vector<Bit> eb = {0u, 1u, 0u, 1u}; // syn {1,1}, E=11.5 (class 0 non-saddle, slot 1)
+    double ee = 0.0;
+    std::uint64_t zz = 0ULL;
+    std::uint32_t cid = kInvalidIndex;
+    bool is_new = false;
+
+    feed_compute_energy_and_hash(plan, w, ea, ee, zz);
+    (void)feed_insert_candidate(plan, fws, ea, ee, zz, 0ULL, 0x10ULL, {}, DecodeStage::Stage1, true, cid, is_new);
+    check(is_new && fws.pool_count == 1u, "F-01 setup inserted parent e_a");
+
+    feed_compute_energy_and_hash(plan, w, eb, ee, zz);
+    (void)feed_insert_candidate(plan, fws, eb, ee, zz, 0ULL, 0x10ULL, {}, DecodeStage::Stage2, true, cid, is_new);
+    check(is_new && fws.pool_count == 2u, "F-01 setup inserted parent e_b (pool full)");
+
+    // Run recombination: Direction A produces {1,0,0,1} (E=2.5), evicting slot 1 (e_b) in place!
+    (void)feed_disjoint_recombine(tg, plan, fws, 1u, obs_ptr, obs_idx, w, 12u);
+
+    // Every candidate remaining in the pool must satisfy H * e == syn and exact stored energy.
+    std::vector<Bit> tmp(4u, 0u);
+    bool all_valid = true;
+    bool found_opt = false;
+    for (std::uint32_t s = 0u; s < fws.pool_count; ++s) {
+        feed_unpack_bits(fws.pool_bits.data() + static_cast<std::size_t>(s) * fws.words_per_cand,
+                         tmp.data(), 4u);
+        if (!tg.satisfies_syndrome(tmp, syn)) all_valid = false;
+        double check_e = 0.0;
+        std::uint64_t check_z = 0ULL;
+        feed_compute_energy_and_hash(plan, w, tmp, check_e, check_z);
+        if (std::fabs(check_e - fws.pool_meta[s].energy) > 1e-9 || check_z != fws.pool_meta[s].zhash) {
+            all_valid = false;
+        }
+        if (std::fabs(check_e - 2.5) < 1e-9) found_opt = true;
+    }
+    check(all_valid && found_opt,
+          "F-01: recombine eviction preserves H*e==s and exact energy/hash for all pool entries");
+
+    // Second sub-case: parent A is non-saddle evicted during earlier ib; verify snapshot prevents
+    // stale frag_base_a vs overwritten pool_bits[sa] mismatch on subsequent ib iterations.
+    const TannerGraph tg3 = TannerGraph::from_edges(
+        3u, 6u, {{0u, 0u}, {0u, 1u}, {1u, 2u}, {1u, 3u}, {2u, 4u}, {2u, 5u}});
+    const std::vector<double> w3 = {1.0, 10.0, 10.0, 1.5, 1.0, 8.0};
+    const std::vector<Bit> syn3 = {1u, 1u, 1u};
+    const std::vector<Index> op3 = {0u, 0u, 0u, 0u, 0u, 0u, 0u};
+    const std::vector<Index> oi3 = {};
+    FeedPlan plan3;
+    plan3.build(tg3, 0u, op3, oi3, 0xF01BULL);
+    FeedWorkspace fws3;
+    fws3.allocate(6u, 3u, 0u, true);
+    fws3.reset_for_shot();
+    fws3.pool_cap = 3u;
+
+    const std::vector<Bit> c_saddle = {1u, 0u, 0u, 1u, 1u, 0u}; // E=3.5, class 0 saddle
+    const std::vector<Bit> c_a      = {1u, 0u, 1u, 0u, 1u, 0u}; // E=12.0, non-saddle
+    const std::vector<Bit> c_b      = {0u, 1u, 0u, 1u, 1u, 0u}; // E=12.5, non-saddle
+    for (const auto* vec : {&c_saddle, &c_a, &c_b}) {
+        feed_compute_energy_and_hash(plan3, w3, *vec, ee, zz);
+        (void)feed_insert_candidate(plan3, fws3, *vec, ee, zz, 0ULL, 0x20ULL, {}, DecodeStage::Stage2, true, cid, is_new);
+    }
+    (void)feed_disjoint_recombine(tg3, plan3, fws3, 0u, op3, oi3, w3, 12u);
+    std::vector<Bit> tmp3(6u, 0u);
+    bool all_valid3 = true;
+    for (std::uint32_t s = 0u; s < fws3.pool_count; ++s) {
+        feed_unpack_bits(fws3.pool_bits.data() + static_cast<std::size_t>(s) * fws3.words_per_cand,
+                         tmp3.data(), 6u);
+        if (!tg3.satisfies_syndrome(tmp3, syn3)) all_valid3 = false;
+        double ce = 0.0;
+        std::uint64_t cz = 0ULL;
+        feed_compute_energy_and_hash(plan3, w3, tmp3, ce, cz);
+        if (std::fabs(ce - fws3.pool_meta[s].energy) > 1e-9 || cz != fws3.pool_meta[s].zhash) {
+            all_valid3 = false;
+        }
+    }
+    check(all_valid3, "F-01: multi-parent recombine snapshots keep H*e==s and metadata consistent");
+}
+
+void test_f02_no_phantom_class_on_rejected_insert() {
+    FeedPlan plan;
+    FeedWorkspace fws;
+    fws.allocate(8u, 4u, 4u, true);
+    fws.reset_for_shot();
+    fws.pool_cap = 2u;
+
+    std::vector<Bit> c0 = {1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+    std::vector<Bit> c1 = {0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u};
+    std::vector<Bit> c2 = {0u, 0u, 1u, 0u, 0u, 0u, 0u, 0u};
+    std::uint32_t cid = kInvalidIndex;
+    bool is_new = false;
+
+    // Fill both slots with saddles of distinct classes 0 and 1.
+    const std::uint32_t s0 = feed_insert_candidate(
+        plan, fws, c0, 1.0, 0xA0ULL, 0ULL, 0x100ULL, {}, DecodeStage::Stage1, true, cid, is_new);
+    const std::uint32_t s1 = feed_insert_candidate(
+        plan, fws, c1, 2.0, 0xA1ULL, 1ULL, 0x101ULL, {}, DecodeStage::Stage2, true, cid, is_new);
+    check(s0 == 0u && s1 == 1u && fws.class_count == 2u, "F-02 setup filled pool with 2 saddle classes");
+
+    // Attempt to insert brand-new class 2 while pool is full of saddles (must be rejected cleanly).
+    const std::uint32_t s2 = feed_insert_candidate(
+        plan, fws, c2, 5.0, 0xA2ULL, 2ULL, 0x102ULL, {}, DecodeStage::Stage2, true, cid, is_new);
+    check(s2 == kInvalidIndex && !is_new && fws.class_count == 2u,
+          "F-02: rejected new class leaves class_count unchanged (no phantom class)");
+
+    bool classes_consistent = true;
+    for (std::uint32_t ci = 0u; ci < fws.class_count; ++ci) {
+        const std::uint32_t ss = fws.classes[ci].saddle_slot;
+        if (ss >= fws.pool_count || fws.pool_meta[ss].class_id != ci) {
+            classes_consistent = false;
+        }
+    }
+    check(classes_consistent, "F-02: every class saddle_slot points to a live member of the same class");
+}
+
+void test_f03_class_eviction_clears_orphans_and_member_mask() {
+    FeedPlan plan;
+    FeedWorkspace fws;
+    fws.allocate(16u, 4u, 8u, true);
+    fws.reset_for_shot();
+    check(fws.pool_cap == 128u, "F-03 setup expects pool_cap=128");
+
+    auto make_bits = [](std::uint32_t id) {
+        std::vector<Bit> v(16u, 0u);
+        for (std::uint32_t b = 0u; b < 16u; ++b) v[b] = static_cast<Bit>((id >> b) & 1u);
+        return v;
+    };
+
+    // Populate 64 distinct classes (each with 1 saddle + 1 non-saddle = 128 pool entries).
+    // Class 63 has the highest min_energy (163.0) and will be evicted.
+    std::uint32_t cid = kInvalidIndex;
+    bool is_new = false;
+    bool replaced = false;
+    std::uint32_t class63_saddle_slot = kInvalidIndex;
+    std::vector<Bit> class63_saddle_bits;
+    for (std::uint32_t k = 0u; k < FeedWorkspace::kMaxClasses; ++k) {
+        const std::vector<Bit> b_sad = make_bits(k + 1u);
+        const std::vector<Bit> b_hi  = make_bits(1000u + k);
+        const std::uint64_t om = static_cast<std::uint64_t>(k);
+        const std::uint64_t oh = 0x5000ULL + k;
+        const std::uint32_t ss = feed_insert_candidate(
+            plan, fws, b_sad, 100.0 + k, 0x10000ULL + k, om, oh, {},
+            DecodeStage::Stage1, true, cid, is_new, &replaced);
+        (void)feed_insert_candidate(
+            plan, fws, b_hi, 200.0 + k, 0x20000ULL + k, om, oh, {},
+            DecodeStage::Stage2, true, cid, is_new, &replaced);
+        if (k == FeedWorkspace::kMaxClasses - 1u) {
+            class63_saddle_slot = ss;
+            class63_saddle_bits = b_sad;
+        }
+    }
+    check(fws.class_count == FeedWorkspace::kMaxClasses && fws.pool_count == 128u,
+          "F-03 setup filled all 64 classes and 128 pool slots");
+
+    // Insert a 65th distinct class with strictly lower energy (5.0) to evict class 63.
+    const std::vector<Bit> b_new = make_bits(9999u);
+    const std::uint32_t sn = feed_insert_candidate(
+        plan, fws, b_new, 5.0, 0x99999ULL, 64ULL, 0x5000ULL + 64ULL, {},
+        DecodeStage::Stage2, true, cid, is_new, &replaced);
+    check(sn != kInvalidIndex && is_new && replaced && cid == 63u,
+          "F-03: evicting worst class signals class_replaced=true and returns replaced cid");
+
+    // No old pool entry may retain stale class_id == 63 (except the brand-new slot sn).
+    bool orphans_clean = true;
+    for (std::uint32_t s = 0u; s < fws.pool_count; ++s) {
+        if (s == sn) {
+            if (fws.pool_meta[s].class_id != 63u) orphans_clean = false;
+        } else if (fws.pool_meta[s].class_id == 63u) {
+            orphans_clean = false;
+        }
+    }
+    check(orphans_clean && fws.pool_meta[class63_saddle_slot].class_id == kInvalidIndex,
+          "F-03: old evicted-class pool candidates are orphaned (class_id == kInvalidIndex)");
+
+    // Re-inserting the orphaned old class-63 saddle candidate must NOT claim membership in new class 63.
+    const std::uint32_t dup_s = feed_insert_candidate(
+        plan, fws, class63_saddle_bits, 163.0, 0x10000ULL + 63u, 63ULL, 0x5000ULL + 63u, {},
+        DecodeStage::Stage1, true, cid, is_new, &replaced);
+    check(dup_s == class63_saddle_slot && cid == kInvalidIndex && !replaced,
+          "F-03: re-inserting orphaned candidate never masquerades as replacement class");
+}
+
+void test_f04_pool_seen_dedup_survives_many_evictions() {
+    FeedPlan plan;
+    FeedWorkspace fws;
+    fws.allocate(32u, 16u, 1u, true);
+    fws.reset_for_shot();
+    check(fws.pool_cap == 128u, "F-04 setup expects pool_cap=128");
+
+    auto make_bits = [](std::uint32_t id) {
+        std::vector<Bit> v(32u, 0u);
+        for (std::uint32_t b = 0u; b < 32u; ++b) v[b] = static_cast<Bit>((id >> b) & 1u);
+        return v;
+    };
+
+    std::uint32_t cid = kInvalidIndex;
+    bool is_new = false;
+    // Anchor class 0 saddle at slot 0 with energy 0.0.
+    (void)feed_insert_candidate(
+        plan, fws, make_bits(0u), 0.0, 0xABCDEF0000000000ULL, 0ULL, 0x777ULL, {},
+        DecodeStage::Stage1, true, cid, is_new);
+
+    // Insert 700 distinct candidates with strictly decreasing energies (>512 kPoolSeenCap).
+    std::uint32_t last_slot = kInvalidIndex;
+    std::uint32_t mid_slot  = kInvalidIndex;
+    for (std::uint32_t i = 1u; i <= 700u; ++i) {
+        const std::uint64_t zh = 0xABCDEF0000000000ULL ^ (static_cast<std::uint64_t>(i) * 0x9E3779B97F4A7C15ULL);
+        const std::uint32_t sl = feed_insert_candidate(
+            plan, fws, make_bits(i), 1000.0 - static_cast<double>(i), zh, 0ULL, 0x777ULL, {},
+            DecodeStage::Stage2, true, cid, is_new);
+        check(sl != kInvalidIndex && is_new, "F-04 setup insert succeeded");
+        if (i == 650u) mid_slot  = sl;
+        if (i == 700u) last_slot = sl;
+    }
+
+    // Surviving live candidates must still be deduplicated (inserted_new == false).
+    const std::uint64_t zh_last = 0xABCDEF0000000000ULL ^ (700ULL * 0x9E3779B97F4A7C15ULL);
+    const std::uint32_t dup_last = feed_insert_candidate(
+        plan, fws, make_bits(700u), 300.0, zh_last, 0ULL, 0x777ULL, {},
+        DecodeStage::Stage2, true, cid, is_new);
+    check(dup_last == last_slot && !is_new,
+          "F-04: pool_seen deduplicates latest surviving candidate after 700 inserts/evictions");
+
+    const std::uint64_t zh_mid = 0xABCDEF0000000000ULL ^ (650ULL * 0x9E3779B97F4A7C15ULL);
+    const std::uint32_t dup_mid = feed_insert_candidate(
+        plan, fws, make_bits(650u), 350.0, zh_mid, 0ULL, 0x777ULL, {},
+        DecodeStage::Stage2, true, cid, is_new);
+    check(dup_mid == mid_slot && !is_new,
+          "F-04: pool_seen deduplicates mid-pool surviving candidate after >512 evictions");
+}
+
+void test_f05_sliding_window_accepts_feed_and_stage3c() {
+    // Sub-test A: SlidingWindowDecoder with DecodeStage::FEED on d5 surface DEM.
+    const StimDEM dem_d5 = StimDEM::load_file("data/rotated_surface_d5_r5.dem");
+    DecoderConfig fcfg{};
+    fcfg.stage1.schedule         = BPSchedule::Flooding;
+    fcfg.relay.schedule          = BPSchedule::Flooding;
+    fcfg.enable_feed             = true;
+    fcfg.ensemble_size           = 2u;
+    fcfg.race_slice_legs         = 4u;
+    fcfg.relay.num_sets          = 20u;
+    fcfg.relay.pre_iter          = 10u;
+    fcfg.relay.set_max_iter      = 20u;
+    fcfg.relay.stop_nconv        = 2u;
+    fcfg.stage3.osd_cs_order     = 4u;
+    fcfg.stage3.astar_beam_width = 16u;
+    fcfg.accuracy_mode           = true;
+    fcfg.coset_marginalization   = true;
+    fcfg.feed_votes              = 3u;
+    fcfg.relay.seed              = 0xF05ULL;
+
+    SlidingWindowDecoder sw_feed(dem_d5, 24u, 12u, fcfg);
+    B8Table dets, obs_gt;
+    B8Table::sample_dem_to_b8(dem_d5, 8u, 0xF05CAFE123456789ULL, dets, obs_gt);
+    std::vector<Bit> syn(dem_d5.num_detectors, 0u);
+    std::vector<Bit> obs(dem_d5.num_observables, 0u);
+    std::vector<Bit> corr(dem_d5.num_mechanisms, 0u);
+    std::uint32_t total_feed_hits = 0u;
+    bool all_feed_conv = true;
+    for (std::size_t s = 0u; s < 8u; ++s) {
+        b8_unpack_shot(dets.shot(s), dem_d5.num_detectors, syn);
+        const SlidingWindowResult r = sw_feed.decode(syn, obs, corr);
+        if (!r.converged || !dem_d5.h.satisfies_syndrome(corr, syn)) all_feed_conv = false;
+        total_feed_hits += r.feed_hits;
+    }
+    check(all_feed_conv && total_feed_hits > 0u,
+          "F-05a: SlidingWindowDecoder accepts DecodeStage::FEED windows as converged");
+
+    // Sub-test B: SlidingWindowDecoder with DecodeStage::Stage3c (Beam-A*).
+    StimDEM dem_a;
+    dem_a.name            = "f05_stage3c";
+    dem_a.num_detectors   = 4u;
+    dem_a.num_mechanisms  = 6u;
+    dem_a.num_observables = 1u;
+    dem_a.h = TannerGraph::from_edges(
+        4u, 6u,
+        {{0u, 0u}, {0u, 1u}, {1u, 1u}, {1u, 2u},
+         {2u, 3u}, {2u, 4u}, {3u, 4u}, {3u, 5u}});
+    dem_a.prior_llrs = {4.0, 3.0, 4.0, 4.0, 3.0, 4.0};
+    dem_a.error_probs.assign(6u, 0.02);
+    dem_a.l.rows = 1u;
+    dem_a.l.cols = 6u;
+    dem_a.l.data = {1u, 0u, 0u, 0u, 0u, 1u};
+
+    DecoderConfig acfg{};
+    acfg.stage0.enabled            = false;
+    acfg.stage1.max_iter           = 0u;
+    acfg.relay.enabled             = false;
+    acfg.stage3.enabled            = true;
+    acfg.stage3.enable_bitflip     = false;
+    acfg.stage3.enable_cluster_osd = false;
+    acfg.stage3.astar_beam_width   = 16u;
+    acfg.stage3.astar_max_expansions = 64u;
+
+    SlidingWindowDecoder sw_a(dem_a, 2u, 2u, acfg);
+    const std::vector<Bit> syn_a = {1u, 1u, 1u, 1u};
+    std::vector<Bit> obs_a(1u, 0u);
+    std::vector<Bit> corr_a(6u, 0u);
+    const SlidingWindowResult ra = sw_a.decode(syn_a, obs_a, corr_a);
+    check(ra.converged && ra.stage3c_hits == 2u && dem_a.h.satisfies_syndrome(corr_a, syn_a),
+          "F-05b: SlidingWindowDecoder accepts DecodeStage::Stage3c windows as converged");
+}
+
+void test_f06_valley_descent_all_active_queue() {
+    // 4 vars, 4 checks:
+    //   col[0]={0,2}, col[1]={0,1,3}, col[2]={1,2,3}, col[3]={0,2}.
+    // FeedPlan::build discovers both g0 = {0, 1, 2} (from check 0) and g1 = {1, 2, 3} (from check 1),
+    // covering all 4 vars. Starting from e = {1, 1, 1, 1} fills the circular queue to capacity n=4,
+    // which previously wrapped q_tail == q_head == 0 and exited with 0 steps.
+    TannerGraph tg = TannerGraph::from_edges(
+        4u, 4u,
+        {{0u, 0u}, {0u, 1u}, {0u, 3u},
+         {1u, 1u}, {1u, 2u},
+         {2u, 0u}, {2u, 2u}, {2u, 3u},
+         {3u, 1u}, {3u, 2u}});
+    std::vector<Index> obs_ptr(5u, 0u);
+    std::vector<Index> obs_idx;
+    FeedPlan plan;
+    plan.build(tg, 0u, obs_ptr, obs_idx, 0xF06ULL);
+    check(plan.num_w3 >= 2u, "F-06 setup built weight-3 stabilizers covering all 4 vars");
+    bool all_vars_covered = true;
+    for (std::size_t v = 0; v < 4u; ++v) {
+        if (plan.fault_stab_ptr[v] >= plan.fault_stab_ptr[v + 1u]) all_vars_covered = false;
+    }
+    check(all_vars_covered, "F-06 setup: every fault 0..3 participates in >= 1 stabilizer");
+
+    FeedWorkspace fws;
+    fws.allocate(4u, 4u, 0u, true);
+    fws.reset_for_shot();
+
+    const std::vector<double> weights = {2.0, 3.0, 3.0, 2.0};
+    std::vector<Bit> cand = {1u, 1u, 1u, 1u};
+    std::vector<Bit> orig_syn(4u, 0u);
+    tg.compute_syndrome(cand, orig_syn);
+    double energy = 0.0;
+    std::uint64_t zhash = 0ULL;
+    feed_compute_energy_and_hash(plan, weights, cand, energy, zhash);
+    const double initial_energy = energy;
+
+    const std::uint32_t steps = feed_greedy_valley_descent(plan, fws, weights, cand, energy, zhash, 64u);
+    check(steps > 0u, "F-06: all-active candidate executes greedy valley descent steps (no full==empty wrap)");
+    check(energy < initial_energy, "F-06: energy strictly decreases from all-active state");
+    check(tg.satisfies_syndrome(cand, orig_syn), "F-06: valley descent preserves syndrome H*e == s");
+
+    double check_e = 0.0;
+    std::uint64_t check_z = 0ULL;
+    feed_compute_energy_and_hash(plan, weights, cand, check_e, check_z);
+    check(std::fabs(check_e - energy) < 1e-9 && check_z == zhash,
+          "F-06: incremental energy_io and zhash_io match recomputed values");
+}
+
+void test_f07_fast_mode_batch_mt_and_reverse_determinism() {
+    // Use BB 72-12-6 X-check CSS matrix with high noise and Stage 0/1 disabled so every
+    // non-zero syndrome exercises Stage 2 Relay-BP RNG in fast mode (ensemble_size=1, accuracy_mode=0, enable_feed=0).
+    const CSSCode bb72 = CSSCode::make_bb_72_12_6();
+    const std::size_t m = bb72.hx.num_checks();
+    const std::size_t n = bb72.hx.num_vars();
+    const std::size_t k = bb72.lx.rows;
+    const std::vector<double> priors(n, RelayBPDecoder::prob_to_llr(0.06));
+
+    // Flatten Hx and Lx to CSR for C ABI.
+    const auto h_rp = bb72.hx.csr_row_ptr();
+    const auto h_ci = bb72.hx.csr_col_idx();
+    std::vector<std::uint32_t> h_row_ptr(h_rp.begin(), h_rp.end());
+    std::vector<std::uint32_t> h_col_idx(h_ci.begin(), h_ci.end());
+    std::vector<std::uint32_t> l_row_ptr(k + 1u, 0u), l_col_idx;
+    for (std::size_t r = 0; r < k; ++r) {
+        for (std::size_t c = 0; c < n; ++c) {
+            if (bb72.lx.at(r, c) & 1u) l_col_idx.push_back(static_cast<std::uint32_t>(c));
+        }
+        l_row_ptr[r + 1u] = static_cast<std::uint32_t>(l_col_idx.size());
+    }
+
+    qldpc_config_t cfg = qldpc_default_config();
+    cfg.enable_stage0 = 0u;
+    cfg.stage1_max_iter = 0u;
+    cfg.enable_relay = 1u;
+    cfg.num_sets = 16u;
+    cfg.pre_iter = 6u;
+    cfg.set_max_iter = 18u;
+    cfg.stop_nconv = 1u;
+    cfg.accuracy_mode = 0u;
+    cfg.ensemble_size = 1u;
+    cfg.enable_feed = 0u;
+    cfg.seed = 0xF07CAFE12345678ULL;
+
+    char err_buf[256] = {};
+    qldpc_decoder_t* dec = qldpc_create_from_csr(
+        m, n, h_row_ptr.data(), h_col_idx.data(), priors.data(),
+        k, l_row_ptr.data(), l_col_idx.data(), &cfg, err_buf, sizeof(err_buf));
+    check(dec != nullptr, "F-07 setup created fast-mode Relay-BP decoder via CSR");
+
+    constexpr std::size_t kShots = 64u;
+    const std::size_t det_bps = qldpc_det_bytes_per_shot(dec);
+    const std::size_t obs_bps = qldpc_obs_bytes_per_shot(dec);
+    std::vector<std::uint8_t> det_packed(kShots * det_bps, 0u);
+    std::vector<std::uint8_t> det_rev_packed(kShots * det_bps, 0u);
+    std::vector<std::uint8_t> det_unpacked(kShots * m, 0u);
+
+    SplitMix64 gen(0xF07001122334455ULL);
+    std::vector<Bit> err(n, 0u), syn(m, 0u);
+    for (std::size_t s = 0; s < kShots; ++s) {
+        for (std::size_t q = 0; q < n; ++q) {
+            const double u = static_cast<double>(gen.next() >> 11) * (1.0 / 9007199254740992.0);
+            err[q] = (u < 0.06) ? 1u : 0u;
+        }
+        bb72.hx.compute_syndrome(err, syn);
+        std::copy_n(syn.data(), m, det_unpacked.data() + s * m);
+        b8_pack_shot(syn, std::span<std::uint8_t>(det_packed.data() + s * det_bps, det_bps));
+        const std::size_t rs = kShots - 1u - s;
+        b8_pack_shot(syn, std::span<std::uint8_t>(det_rev_packed.data() + rs * det_bps, det_bps));
+    }
+
+    std::vector<std::uint8_t> out_batch(kShots * obs_bps, 0u);
+    std::vector<std::uint8_t> out_mt1(kShots * obs_bps, 0u);
+    std::vector<std::uint8_t> out_mt4(kShots * obs_bps, 0u);
+    std::vector<std::uint8_t> out_rev(kShots * obs_bps, 0u);
+    std::vector<std::uint8_t> out_rev_norm(kShots * obs_bps, 0u);
+    std::vector<std::uint8_t> out_chunk(kShots * obs_bps, 0u);
+    std::vector<std::uint8_t> out_unpacked_bits(kShots * k, 0u);
+    std::vector<std::uint8_t> out_unpacked_b8(kShots * obs_bps, 0u);
+    std::vector<std::uint8_t> out_single_b8(kShots * obs_bps, 0u);
+
+    std::size_t cb = 0, cm1 = 0, cm4 = 0, crev = 0, cu = 0, cc1 = 0, cc2 = 0;
+    check(qldpc_decode_batch(dec, kShots, det_packed.data(), out_batch.data(), &cb) == 0, "F-07 batch ok");
+    check(qldpc_decode_batch_mt(dec, kShots, det_packed.data(), out_mt1.data(), &cm1, 1) == 0, "F-07 mt1 ok");
+    check(qldpc_decode_batch_mt(dec, kShots, det_packed.data(), out_mt4.data(), &cm4, 4) == 0, "F-07 mt4 ok");
+    check(qldpc_decode_batch_mt(dec, kShots, det_rev_packed.data(), out_rev.data(), &crev, 4) == 0, "F-07 rev ok");
+    check(qldpc_decode_batch_unpacked(dec, kShots, det_unpacked.data(), out_unpacked_bits.data(), &cu) == 0, "F-07 unpacked ok");
+
+    // Chunked decode [0..17) + [17..64)
+    constexpr std::size_t kSplit = 17u;
+    check(qldpc_decode_batch_mt(dec, kSplit, det_packed.data(), out_chunk.data(), &cc1, 2) == 0, "F-07 chunk1 ok");
+    check(qldpc_decode_batch_mt(
+              dec, kShots - kSplit,
+              det_packed.data() + kSplit * det_bps,
+              out_chunk.data() + kSplit * obs_bps, &cc2, 2) == 0,
+          "F-07 chunk2 ok");
+
+    // Unreverse and pack unpacked/single results
+    std::vector<Bit> obs_tmp(k, 0u), corr_tmp(n, 0u);
+    std::size_t cs = 0;
+    for (std::size_t s = 0; s < kShots; ++s) {
+        const std::size_t rs = kShots - 1u - s;
+        std::copy_n(out_rev.data() + rs * obs_bps, obs_bps, out_rev_norm.data() + s * obs_bps);
+        b8_pack_shot(std::span<const Bit>(out_unpacked_bits.data() + s * k, k),
+                     std::span<std::uint8_t>(out_unpacked_b8.data() + s * obs_bps, obs_bps));
+        int conv_s = 0;
+        const int rc = qldpc_decode_one_corr(
+            dec, det_unpacked.data() + s * m, obs_tmp.data(), corr_tmp.data(), &conv_s);
+        check(rc == 0, "F-07 single ok");
+        cs += static_cast<std::size_t>(conv_s != 0);
+        b8_pack_shot(obs_tmp, std::span<std::uint8_t>(out_single_b8.data() + s * obs_bps, obs_bps));
+    }
+
+    check(out_batch == out_mt1 && out_batch == out_mt4,
+          "F-07: fast mode batch == MT(1) == MT(4) bit-for-bit");
+    check(out_batch == out_rev_norm,
+          "F-07: fast mode reversed-order batch matches forward bit-for-bit");
+    check(out_batch == out_chunk,
+          "F-07: fast mode split-chunk decode matches full batch bit-for-bit");
+    check(out_batch == out_unpacked_b8 && out_batch == out_single_b8,
+          "F-07: fast mode unpacked & single-shot match packed batch bit-for-bit");
+    check(cb == cm1 && cb == cm4 && cb == crev && cb == cu && cb == cs && cb == (cc1 + cc2),
+          "F-07: fast mode convergence counts match across all batch/MT/chunk/reverse/single paths");
+
+    // Zero heap allocations in steady-state fast-mode MT batch.
+    g_alloc_count.store(0, std::memory_order_relaxed);
+    g_track_allocs.store(true, std::memory_order_relaxed);
+    const int rc_z = qldpc_decode_batch_mt(dec, kShots, det_packed.data(), out_mt4.data(), &cm4, 4);
+    g_track_allocs.store(false, std::memory_order_relaxed);
+    check(rc_z == 0, "F-07 zero-alloc steady-state MT call ok");
+    check_alloc_zero("F-07: zero heap allocs in steady-state fast-mode qldpc_decode_batch_mt");
+
+    qldpc_destroy(dec);
+}
+
+void test_f09_csr_malformed_row_ptr_no_oom() {
+    const std::vector<double> priors = {3.0, 3.0};
+    const std::uint32_t col_idx[2] = {0u, 1u};
+    const qldpc_config_t cfg = qldpc_default_config();
+    char err_buf[256] = {};
+
+    // Case 1: non-zero row_ptr[0] with huge row_ptr[num_checks] (must fail BEFORE reserve!).
+    const std::uint32_t bad_start[3] = {5u, 5u, std::numeric_limits<std::uint32_t>::max()};
+    err_buf[0] = '\0';
+    qldpc_decoder_t* d1 = qldpc_create_from_csr(
+        2u, 2u, bad_start, col_idx, priors.data(), 0u, nullptr, nullptr, &cfg, err_buf, sizeof(err_buf));
+    check(d1 == nullptr && err_buf[0] != '\0',
+          "F-09a: non-zero row_ptr[0] with UINT32_MAX tail rejected cleanly without OOM");
+
+    // Case 2: non-monotonic row_ptr.
+    const std::uint32_t bad_mono[3] = {0u, 10u, 1u};
+    err_buf[0] = '\0';
+    qldpc_decoder_t* d2 = qldpc_create_from_csr(
+        2u, 2u, bad_mono, col_idx, priors.data(), 0u, nullptr, nullptr, &cfg, err_buf, sizeof(err_buf));
+    check(d2 == nullptr && err_buf[0] != '\0',
+          "F-09b: non-monotonic CSR row_ptr rejected cleanly");
+
+    // Case 3: non-zero obs_row_ptr[0].
+    const std::uint32_t good_row[3] = {0u, 1u, 2u};
+    const std::uint32_t bad_obs_start[2] = {1u, 2u};
+    err_buf[0] = '\0';
+    qldpc_decoder_t* d3 = qldpc_create_from_csr(
+        2u, 2u, good_row, col_idx, priors.data(), 1u, bad_obs_start, col_idx, &cfg, err_buf, sizeof(err_buf));
+    check(d3 == nullptr && err_buf[0] != '\0',
+          "F-09c: non-zero obs_row_ptr[0] rejected cleanly");
+
+    // Case 4: non-monotonic obs_row_ptr.
+    const std::uint32_t bad_obs_mono[3] = {0u, 2u, 1u};
+    err_buf[0] = '\0';
+    qldpc_decoder_t* d4 = qldpc_create_from_csr(
+        2u, 2u, good_row, col_idx, priors.data(), 2u, bad_obs_mono, col_idx, &cfg, err_buf, sizeof(err_buf));
+    check(d4 == nullptr && err_buf[0] != '\0',
+          "F-09d: non-monotonic obs_row_ptr rejected cleanly");
+}
+
+void test_f10_dem_repeat_trailing_directive_parsed() {
+    // Sub-test A: inline repeat with trailing directive.
+    const char* inline_dem = "repeat 2 { shift_detectors 1 } error(0.05) D2 L0\n";
+    const StimDEM d_inline = StimDEM::parse_text(inline_dem, "f10_inline");
+    check(d_inline.num_detectors == 5u && d_inline.num_mechanisms == 1u && d_inline.num_observables == 1u,
+          "F-10a: inline repeat trailing directive parsed once after shift_detectors");
+    check(d_inline.num_mechanisms == 1u && d_inline.h.check_degree(4u) == 1u &&
+              std::fabs(d_inline.error_probs[0] - 0.05) < 1e-12 &&
+              d_inline.l.at(0u, 0u) == 1u,
+          "F-10a: inline trailing error lands on D4 L0 with p=0.05");
+
+    // Sub-test B: multi-line repeat with trailing directive on closing '}' line.
+    const char* multi_dem =
+        "repeat 2 {\n"
+        "    error(0.01) D0\n"
+        "    shift_detectors 1\n"
+        "} error(0.05) D3 L0\n";
+    const StimDEM d_multi = StimDEM::parse_text(multi_dem, "f10_multi");
+    check(d_multi.num_detectors == 6u && d_multi.num_mechanisms == 3u && d_multi.num_observables == 1u,
+          "F-10b: multi-line repeat trailing directive parsed once after loop");
+    bool found_d5_l0 = false;
+    {
+        const auto cp = d_multi.h.csc_col_ptr();
+        const auto ri = d_multi.h.csc_row_idx();
+        for (std::size_t j = 0; j < d_multi.num_mechanisms; ++j) {
+            const Index b = cp[j], e = cp[j + 1u];
+            if ((e - b) == 1u && ri[b] == 5u && d_multi.l.at(0u, j) == 1u &&
+                std::fabs(d_multi.error_probs[j] - 0.05) < 1e-12) {
+                found_d5_l0 = true;
+            }
+        }
+    }
+    check(found_d5_l0, "F-10b: multi-line trailing error lands on D5 L0 with p=0.05");
+
+    // Sub-test C: nested repeat sharing closing line with trailing directive (tests close_col).
+    const char* nested_dem =
+        "repeat 2 {\n"
+        "    repeat 2 { shift_detectors 1 } error(0.02) D0\n"
+        "} error(0.05) D0 L0\n";
+    const StimDEM d_nested = StimDEM::parse_text(nested_dem, "f10_nested");
+    check(d_nested.num_detectors == 5u && d_nested.num_mechanisms == 3u && d_nested.num_observables == 1u,
+          "F-10c: nested repeat with inline & outer trailing directives produces exact DEM dims");
+    bool found_nested_d2 = false, found_nested_d4 = false, found_nested_d4_l0 = false;
+    {
+        const auto cp = d_nested.h.csc_col_ptr();
+        const auto ri = d_nested.h.csc_row_idx();
+        for (std::size_t j = 0; j < d_nested.num_mechanisms; ++j) {
+            const Index b = cp[j], e = cp[j + 1u];
+            if ((e - b) == 1u && ri[b] == 2u && d_nested.l.at(0u, j) == 0u) found_nested_d2 = true;
+            if ((e - b) == 1u && ri[b] == 4u && d_nested.l.at(0u, j) == 0u) found_nested_d4 = true;
+            if ((e - b) == 1u && ri[b] == 4u && d_nested.l.at(0u, j) == 1u &&
+                std::fabs(d_nested.error_probs[j] - 0.05) < 1e-12) {
+                found_nested_d4_l0 = true;
+            }
+        }
+    }
+    check(found_nested_d2 && found_nested_d4 && found_nested_d4_l0,
+          "F-10c: nested repeat trailing directives land on D2, D4, and D4 L0");
+}
+
+void test_f11_dem_detector_observable_overflow_rejected() {
+    auto throws_overflow = [](const char* dem_txt) -> bool {
+        try {
+            (void)StimDEM::parse_text(dem_txt, "f11");
+            return false;
+        } catch (const std::overflow_error&) {
+            return true;
+        }
+    };
+    check(throws_overflow("detector D4294967295\n"),
+          "F-11a: detector D4294967295 (kInvalidIndex) throws overflow_error");
+    check(throws_overflow("detector D18446744073709551615\n"),
+          "F-11b: detector UINT64_MAX throws overflow_error");
+    check(throws_overflow("logical_observable L4294967295\n"),
+          "F-11c: logical_observable L4294967295 (kInvalidIndex) throws overflow_error");
+    check(throws_overflow("shift_detectors 18446744073709551610\ndetector D10\n"),
+          "F-11d: det_offset + raw_d uint64 overflow throws overflow_error");
+    check(throws_overflow("shift_detectors 4294967290\ndetector D5\n"),
+          "F-11e: det_offset + raw_d == kInvalidIndex throws overflow_error");
+}
+
+void test_f12_beam_astar_negative_llr_admissible() {
+    // Graph where check 0 touches vars {0, 1}, check 1 touches vars {1, 2}.
+    // Var 0 has p > 0.5 (negative prior LLR = -6.0); var 1 has +10.0; var 2 has +0.8.
+    // With std::fabs(true_prior_d[0]) = 6.0, heuristic h(0) would exceed step_cost(0) = 0.05.
+    const TannerGraph tg = TannerGraph::from_edges(
+        2u, 3u, {{0u, 0u}, {0u, 1u}, {1u, 1u}, {1u, 2u}});
+    const std::vector<Scalar> priors = {-6.0, 10.0, 0.8};
+    const std::vector<Bit> syn = {1u, 1u};
+    std::vector<Bit> corr(3u, 0u);
+
+    DecoderConfig cfg{};
+    cfg.stage0.enabled             = false;
+    cfg.stage1.max_iter            = 0u;
+    cfg.relay.enabled              = false;
+    cfg.stage3.enabled             = true;
+    cfg.stage3.enable_bitflip      = false;
+    cfg.stage3.enable_cluster_osd  = false;
+    cfg.stage3.astar_beam_width    = 8u;
+    cfg.stage3.astar_max_expansions = 64u;
+
+    RelayBPDecoder dec(tg, cfg);
+    const DecodeResult r = dec.decode(syn, priors, corr);
+    check(r.converged && r.stage == DecodeStage::Stage3c && tg.satisfies_syndrome(corr, syn),
+          "F-12: Stage-3c Beam-A* converges cleanly with p > 0.5 (negative prior LLR)");
+    // Optimal valid solution is {0, 2} (weight = 6.0 + 0.8 = 6.8) vs {1} (weight = 10.0).
+    check(corr[0] == 1u && corr[1] == 0u && corr[2] == 1u,
+          "F-12: Beam-A* finds minimum-weight valid solution {0, 2} under negative prior LLR");
+}
+
+void test_f13_feed_member_mask_no_aliasing_gt64() {
+    // Configure FEED ensemble with ensemble_size = 70 (> 64) and feed_votes = 2.
+    // Previously member 64 aliased member 0 via (member & 63u).
+    const StimDEM dem = StimDEM::load_file("data/rotated_surface_d5_r5.dem");
+    DecoderConfig cfg{};
+    cfg.stage1.schedule         = BPSchedule::Flooding;
+    cfg.relay.schedule          = BPSchedule::Flooding;
+    cfg.enable_feed             = true;
+    cfg.feed_votes              = 2u;
+    cfg.ensemble_size           = 70u;
+    cfg.race_slice_legs         = 0u;
+    cfg.relay.num_sets          = 4u;
+    cfg.relay.pre_iter          = 4u;
+    cfg.relay.set_max_iter      = 8u;
+    cfg.relay.stop_nconv        = 1u;
+    cfg.stage3.osd_cs_order     = 0u;
+    cfg.accuracy_mode           = true;
+    cfg.consensus_early_stop    = 0u;
+    cfg.relay.seed              = 0xF13ULL;
+
+    RelayBPDecoder dec(dem.h, cfg);
+    std::vector<Index> obs_ptr(dem.num_mechanisms + 1u, 0u), obs_idx;
+    for (std::size_t j = 0; j < dem.num_mechanisms; ++j) {
+        for (std::size_t r = 0; r < dem.num_observables; ++r) {
+            if (dem.l.at(r, j) & 1u) obs_idx.push_back(static_cast<Index>(r));
+        }
+        obs_ptr[j + 1u] = static_cast<Index>(obs_idx.size());
+    }
+    dec.set_observable_csr(dem.num_observables, obs_ptr, obs_idx);
+
+    B8Table dets, obs_gt;
+    B8Table::sample_dem_to_b8(dem, 4u, 0xF1312345ULL, dets, obs_gt);
+    std::vector<Bit> syn(dem.num_detectors, 0u), corr(dem.num_mechanisms, 0u);
+    bool all_ok = true;
+    for (std::size_t s = 0; s < 4u; ++s) {
+        b8_unpack_shot(dets.shot(s), dem.num_detectors, syn);
+        const DecodeResult r = dec.decode(syn, dem.prior_llrs, corr);
+        if (!r.converged || !dem.h.satisfies_syndrome(corr, syn)) all_ok = false;
+    }
+    check(all_ok, "F-13: FEED ensemble_size=70 (>64) decodes validly with 128-bit member mask");
+
+    // Verify zero heap allocations in decode() with ensemble_size=70.
+    b8_unpack_shot(dets.shot(1u), dem.num_detectors, syn);
+    g_alloc_count.store(0, std::memory_order_relaxed);
+    g_track_allocs.store(true, std::memory_order_relaxed);
+    const DecodeResult rz = dec.decode(syn, dem.prior_llrs, corr);
+    g_track_allocs.store(false, std::memory_order_relaxed);
+    check(rz.converged, "F-13 zero-alloc decode converged");
+    check_alloc_zero("F-13: zero heap allocs with ensemble_size=70 FEED member mask");
+}
+
+void test_f16_json_escape_and_zero_alloc_flag() {
+    BenchmarkReport r{};
+    r.code_name        = "bad\"name\\with\nctrl\x01";
+    r.config_label     = "cfg\t\"label\"";
+    r.hot_cache_tier   = "L1\n";
+    r.total_cache_tier = "L2\\";
+    std::ostringstream oss;
+    print_benchmark_json(r, oss);
+    const std::string js = oss.str();
+    check(js.find("\"bad\\\"name\\\\with\\nctrl\\u0001\"") != std::string::npos,
+          "F-16: print_benchmark_json escapes quotes, backslashes, newlines, and control chars");
+    check(js.find("\"cfg\\t\\\"label\\\"\"") != std::string::npos,
+          "F-16: print_benchmark_json escapes config_label");
+    check(js.find("\"zero_alloc_verified\": false") != std::string::npos,
+          "F-16: print_benchmark_json does not hardcode zero_alloc_verified=true");
+}
+
+void test_f18_dem_subnormal_and_xor_cancel() {
+    // Subnormal underflow (1e-400) parses cleanly as 0.0 instead of throwing out_of_range.
+    const char* sub_dem =
+        "error(1e-400) D0\n"
+        "error(0.05) D0 D1 L0\n";
+    const StimDEM d_sub = StimDEM::parse_text(sub_dem, "f18_subnormal");
+    check(d_sub.num_mechanisms == 1u && std::fabs(d_sub.error_probs[0] - 0.05) < 1e-12,
+          "F-18a: subnormal error(1e-400) underflows cleanly to 0.0 and is skipped");
+
+    // Two error(1.0) on identical mechanism XOR-cancel to p=0.0 and must be removed.
+    const char* cancel_dem =
+        "error(1.0) D0 L0\n"
+        "error(1.0) D0 L0\n"
+        "error(0.02) D1\n";
+    const StimDEM d_cancel = StimDEM::parse_text(cancel_dem, "f18_cancel");
+    check(d_cancel.num_mechanisms == 1u && std::fabs(d_cancel.error_probs[0] - 0.02) < 1e-12,
+          "F-18b: XOR-cancelled error(1.0)+error(1.0) removed from active mechanisms");
+
+    // Cancel then re-add the same mechanism: must emit exactly ONE mechanism with p=0.07.
+    const char* readd_dem =
+        "error(1.0) D0 L0\n"
+        "error(1.0) D0 L0\n"
+        "error(0.07) D0 L0\n";
+    const StimDEM d_readd = StimDEM::parse_text(readd_dem, "f18_readd");
+    check(d_readd.num_mechanisms == 1u && std::fabs(d_readd.error_probs[0] - 0.07) < 1e-12,
+          "F-18c: cancel-then-readd emits exactly one mechanism with p=0.07");
+
+    // All mechanisms cancelled -> throws runtime_error (no active error mechanisms).
+    bool threw_empty = false;
+    try {
+        (void)StimDEM::parse_text("error(1.0) D0\nerror(1.0) D0\n", "f18_all_cancel");
+    } catch (const std::runtime_error&) {
+        threw_empty = true;
+    }
+    check(threw_empty, "F-18d: DEM with all mechanisms cancelled to p=0 throws runtime_error");
+}
+
+void test_f20_b8_nonzero_bytes_for_zero_bits_rejected() {
+    const std::string path = "/tmp/qldpc_test_f20_nonempty.b8";
+    {
+        std::ofstream ofs(path, std::ios::binary);
+        const char byte = 0x01;
+        ofs.write(&byte, 1);
+    }
+    bool threw = false;
+    try {
+        (void)B8Table::load_file(path, 0u, 0u);
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    std::remove(path.c_str());
+    check(threw, "F-20a: non-empty .b8 file with num_bits=0 throws runtime_error");
+
+    const std::string empty_path = "/tmp/qldpc_test_f20_empty.b8";
+    {
+        std::ofstream ofs(empty_path, std::ios::binary);
+    }
+    const B8Table ok = B8Table::load_file(empty_path, 0u, 5u);
+    std::remove(empty_path.c_str());
+    check(ok.num_bits == 0u && ok.bytes_per_shot == 0u && ok.num_shots == 5u,
+          "F-20b: empty .b8 file with num_bits=0 succeeds cleanly");
+}
+
+void test_f22_stage0_fp64_best_weight() {
+    // Pick a prior LLR not exactly representable in FP32 (e.g. 3.141592653589793).
+    const TannerGraph tg = TannerGraph::from_edges(2u, 2u, {{0u, 0u}, {1u, 1u}});
+    const double exact_llr = 3.141592653589793;
+    const std::vector<Scalar> priors = {exact_llr, 2.5};
+    const std::vector<Bit> syn = {1u, 0u};
+    std::vector<Bit> corr(2u, 0u);
+
+    DecoderConfig cfg{};
+    cfg.stage0.enabled = true;
+    cfg.accuracy_mode  = false;
+    RelayBPDecoder dec(tg, cfg);
+    const DecodeResult r = dec.decode(syn, priors, corr);
+    check(r.converged && r.stage == DecodeStage::Stage0, "F-22 setup: Stage-0 resolved weight-1 error");
+    check(std::fabs(r.best_weight - exact_llr) < 1e-14,
+          "F-22: Stage-0 best_weight preserves full FP64 precision (not truncated through float)");
+}
+
 } // namespace
 
 int main() {
@@ -2547,6 +3340,22 @@ int main() {
     test_v400_simd_coset_lse_and_consensus();
     test_v500_racing_confidence_gate_and_beam_astar();
     test_v700_feed_simd();
+    test_f01_recombine_eviction_syndrome_safety();
+    test_f02_no_phantom_class_on_rejected_insert();
+    test_f03_class_eviction_clears_orphans_and_member_mask();
+    test_f04_pool_seen_dedup_survives_many_evictions();
+    test_f05_sliding_window_accepts_feed_and_stage3c();
+    test_f06_valley_descent_all_active_queue();
+    test_f07_fast_mode_batch_mt_and_reverse_determinism();
+    test_f09_csr_malformed_row_ptr_no_oom();
+    test_f10_dem_repeat_trailing_directive_parsed();
+    test_f11_dem_detector_observable_overflow_rejected();
+    test_f12_beam_astar_negative_llr_admissible();
+    test_f13_feed_member_mask_no_aliasing_gt64();
+    test_f16_json_escape_and_zero_alloc_flag();
+    test_f18_dem_subnormal_and_xor_cancel();
+    test_f20_b8_nonzero_bytes_for_zero_bits_rejected();
+    test_f22_stage0_fp64_best_weight();
 
     std::cout << "\nUnit tests complete: " << g_passed << " passed, " << g_failed << " failed.\n";
     return (g_failed == 0) ? 0 : 1;

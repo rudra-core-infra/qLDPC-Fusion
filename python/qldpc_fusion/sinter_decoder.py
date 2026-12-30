@@ -1,6 +1,6 @@
 """
 Pure-stdlib Python ctypes wrapper for libqldpc_fusion.so implementing the
-Google Stim + Sinter Decoder / CompiledDecoder interface (v7.1.0).
+Google Stim + Sinter Decoder / CompiledDecoder interface (v7.1.1).
 
 Zero runtime dependencies. Includes Ctrl+C-safe chunked batching for
 accuracy/ensemble modes while preserving bit-for-bit determinism across
@@ -235,9 +235,13 @@ class QLDPCFusionCompiledDecoder:
         num_threads: int = 1,
         chunk_size: int = 0,
     ) -> None:
+        self._handle = 0
         self._lib = lib
         self._handle = handle
-        self._num_threads = int(num_threads)
+        nt = int(num_threads)
+        if not (0 <= nt <= 0x7FFFFFFF):
+            raise ValueError(f"num_threads must be in [0, 2147483647], got {nt}")
+        self._num_threads = nt
         self._chunk_size = int(chunk_size)
         self.num_detectors = int(lib.qldpc_num_detectors(handle))
         self.num_mechanisms = int(lib.qldpc_num_mechanisms(handle))
@@ -285,6 +289,8 @@ class QLDPCFusionCompiledDecoder:
         and optional `chunk_size` for Ctrl+C-safe batching in accuracy/ensemble modes.
         """
         n_threads = self._num_threads if num_threads is None else int(num_threads)
+        if not (0 <= n_threads <= 0x7FFFFFFF):
+            raise ValueError(f"num_threads must be in [0, 2147483647], got {n_threads}")
         c_size = self._chunk_size if chunk_size is None else int(chunk_size)
 
         try:
@@ -326,6 +332,9 @@ class QLDPCFusionCompiledDecoder:
 
         # Pure-stdlib bytes / bytearray fallback (no numpy required).
         raw = bytes(bit_packed_detection_event_data)
+        if len(raw) == 0:
+            self.last_converged_count = 0
+            return b""
         if self.det_bytes_per_shot == 0:
             raise ValueError("Decoder has 0 detector bytes per shot")
         if len(raw) % self.det_bytes_per_shot != 0:
@@ -333,9 +342,6 @@ class QLDPCFusionCompiledDecoder:
                 f"Buffer length {len(raw)} not divisible by det_bytes_per_shot={self.det_bytes_per_shot}"
             )
         num_shots = len(raw) // self.det_bytes_per_shot
-        if num_shots == 0:
-            self.last_converged_count = 0
-            return b""
 
         in_buf = (ctypes.c_uint8 * len(raw)).from_buffer_copy(raw)
         out_len = num_shots * self.obs_bytes_per_shot
@@ -568,6 +574,13 @@ class QLDPCFusionSinterDecoder:
                     f"got ({dec.num_detectors}, {dec.num_observables})"
                 )
             raw_dets = pathlib.Path(dets_b8_in_path).read_bytes()
+            if num_shots == 0:
+                if len(raw_dets) != 0:
+                    raise ValueError(
+                        f"Expected 0 bytes in {dets_b8_in_path} for num_shots=0, got {len(raw_dets)}"
+                    )
+                pathlib.Path(obs_predictions_b8_out_path).write_bytes(b"")
+                return
             expected = num_shots * dec.det_bytes_per_shot
             if len(raw_dets) != expected:
                 raise ValueError(

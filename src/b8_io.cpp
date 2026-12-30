@@ -89,6 +89,10 @@ B8Table B8Table::load_file(const std::string& filepath, std::size_t num_bits, st
 
     const std::size_t bps = b8_bytes_per_shot(num_bits);
     if (bps == 0) {
+        if (total_bytes != 0) {
+            throw std::runtime_error("Non-empty .b8 file '" + filepath + "' for num_bits=0 (" +
+                                     std::to_string(total_bytes) + " bytes)");
+        }
         B8Table empty;
         empty.num_bits = num_bits;
         empty.bytes_per_shot = 0;

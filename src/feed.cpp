@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -584,6 +585,8 @@ void FeedWorkspace::clear() noexcept {
     sorted_slots.clear();
     class_seeds.clear();
     delta_words.clear();
+    frag_words_a.clear();
+    frag_words_b.clear();
     frag_base_a.clear();
     frag_base_b.clear();
     frag_cand.clear();
@@ -644,6 +647,8 @@ void FeedWorkspace::allocate(std::size_t n_vars, std::size_t n_checks, std::size
     class_seeds.reserve(kMaxSeedsPerClass);
 
     delta_words.assign(words_per_cand, 0ULL);
+    frag_words_a.assign(words_per_cand, 0ULL);
+    frag_words_b.assign(words_per_cand, 0ULL);
     frag_base_a.assign(n_vars, Bit{0});
     frag_base_b.assign(n_vars, Bit{0});
     frag_cand.assign(n_vars, Bit{0});
@@ -702,7 +707,7 @@ std::size_t FeedWorkspace::memory_bytes() const noexcept {
            pool_seen.capacity() * sizeof(HashSlot) +
            classes.capacity() * sizeof(ClassEntry) +
            class_obs_words.capacity() * sizeof(std::uint64_t) +
-           delta_words.size() * sizeof(std::uint64_t) +
+           (delta_words.size() + frag_words_a.size() + frag_words_b.size()) * sizeof(std::uint64_t) +
            (frag_base_a.capacity() + frag_base_b.capacity() + frag_cand.capacity()) * sizeof(Bit) +
            (frag_delta_vars.capacity() + frag_dsu_parent.capacity() + frag_active_dets.capacity() +
             frag_root_to_id.capacity() + frag_roots.capacity()) * sizeof(Index) +
@@ -742,14 +747,16 @@ std::uint32_t feed_greedy_valley_descent(const FeedPlan& plan,
     const double* __restrict w = true_prior_d.data();
     Bit* __restrict e = cand.data();
 
-    std::size_t q_head = 0u;
-    std::size_t q_tail = 0u;
+    std::size_t q_head  = 0u;
+    std::size_t q_tail  = 0u;
+    std::size_t q_count = 0u;
 
     auto push_q = [&](Index v) noexcept {
         if (stamp[v] != qgen && f_ptr[v] < f_ptr[v + 1u]) {
             stamp[v] = qgen;
             q[q_tail] = v;
             if (++q_tail == n) q_tail = 0u;
+            ++q_count;
         }
     };
 
@@ -760,9 +767,10 @@ std::uint32_t feed_greedy_valley_descent(const FeedPlan& plan,
     constexpr double kEpsDrop = -1e-6;
     std::uint32_t steps = 0u;
 
-    while (q_head != q_tail && steps < max_steps) {
+    while (q_count > 0u && steps < max_steps) {
         const Index f = q[q_head];
         if (++q_head == n) q_head = 0u;
+        --q_count;
         stamp[f] = 0u;
         if ((e[f] & 1u) == 0u) continue;
 
@@ -807,70 +815,18 @@ std::uint32_t feed_insert_candidate(const FeedPlan& /*plan*/,
                                     DecodeStage origin,
                                     bool from_bp,
                                     std::uint32_t& class_id_out,
-                                    bool& inserted_new_out) noexcept {
+                                    bool& inserted_new_out,
+                                    bool* class_replaced_out) noexcept {
     inserted_new_out = false;
     class_id_out     = kInvalidIndex;
+    if (class_replaced_out) *class_replaced_out = false;
     if (fws.pool_cap == 0u || fws.num_vars == 0u) return kInvalidIndex;
 
     const std::size_t n = fws.num_vars;
     const std::size_t wpc = fws.words_per_cand;
     const std::size_t ow  = fws.obs_words;
 
-    // 1. Find or create logical class entry.
-    auto find_or_add_class = [&]() noexcept -> std::uint32_t {
-        for (std::uint32_t ci = 0; ci < fws.class_count; ++ci) {
-            const auto& cl = fws.classes[ci];
-            if (ow == 0u) {
-                if (cl.obs_mask64 == obs_mask64 && cl.obs_hash == obs_hash) return ci;
-            } else {
-                if (cl.obs_hash == obs_hash &&
-                    obs_words_equal(fws.class_obs_words.data() + static_cast<std::size_t>(cl.obs_word_off),
-                                    obs_words.data(), ow)) {
-                    return ci;
-                }
-            }
-        }
-        if (fws.class_count >= FeedWorkspace::kMaxClasses) {
-            // Replace highest-energy class only if this candidate has strictly lower energy.
-            std::uint32_t worst = 0u;
-            for (std::uint32_t ci = 1u; ci < fws.class_count; ++ci) {
-                if (fws.classes[ci].min_energy > fws.classes[worst].min_energy) worst = ci;
-            }
-            if (energy >= fws.classes[worst].min_energy - 1e-9) return kInvalidIndex;
-            auto& cl = fws.classes[worst];
-            cl.obs_mask64       = obs_mask64;
-            cl.obs_hash         = obs_hash;
-            cl.min_energy       = energy;
-            cl.entropy          = 0.0;
-            cl.free_energy      = energy;
-            cl.saddle_slot      = 0u;
-            cl.votes            = 0u;
-            cl.min_energy_votes = 0u;
-            if (ow > 0u) {
-                std::copy_n(obs_words.data(), ow,
-                            fws.class_obs_words.data() + static_cast<std::size_t>(cl.obs_word_off));
-            }
-            return worst;
-        }
-        const std::uint32_t ci = fws.class_count++;
-        auto& cl = fws.classes[ci];
-        cl.obs_mask64       = obs_mask64;
-        cl.obs_hash         = obs_hash;
-        cl.min_energy       = energy;
-        cl.entropy          = 0.0;
-        cl.free_energy      = energy;
-        cl.saddle_slot      = 0u;
-        cl.votes            = 0u;
-        cl.min_energy_votes = 0u;
-        cl.obs_word_off     = (ow > 0u) ? static_cast<std::uint32_t>(ci * ow) : 0u;
-        if (ow > 0u) {
-            std::copy_n(obs_words.data(), ow,
-                        fws.class_obs_words.data() + static_cast<std::size_t>(cl.obs_word_off));
-        }
-        return ci;
-    };
-
-    // 2. Check exact deduplication via 64-bit Zobrist hash table (with bit-for-bit verification).
+    // 1. Check exact deduplication via 64-bit Zobrist hash table (with bit-for-bit verification).
     std::uint32_t existing_slot = 0u;
     if (hash_slot_contains(fws.pool_seen, fws.pool_seen_gen, zhash, &existing_slot)) {
         if (existing_slot < fws.pool_count) {
@@ -894,13 +850,11 @@ std::uint32_t feed_insert_candidate(const FeedPlan& /*plan*/,
         }
     }
 
-    const std::uint32_t cid = find_or_add_class();
-    if (cid == kInvalidIndex) return kInvalidIndex;
-    class_id_out = cid;
-
+    // 2. F-02: Determine pool slot & eviction eligibility BEFORE mutating fws.classes.
     std::uint32_t slot = kInvalidIndex;
+    bool evicted = false;
     if (fws.pool_count < fws.pool_cap) {
-        slot = fws.pool_count++;
+        slot = fws.pool_count;
     } else {
         // Evict highest-energy non-saddle candidate if strictly worse.
         double worst_e = -std::numeric_limits<double>::infinity();
@@ -917,8 +871,81 @@ std::uint32_t feed_insert_candidate(const FeedPlan& /*plan*/,
             return kInvalidIndex;
         }
         slot = worst_s;
+        evicted = true;
     }
 
+    // 3. Find or create logical class entry now that `slot` is guaranteed available.
+    bool class_replaced = false;
+    auto find_or_add_class = [&]() noexcept -> std::uint32_t {
+        for (std::uint32_t ci = 0; ci < fws.class_count; ++ci) {
+            const auto& cl = fws.classes[ci];
+            if (ow == 0u) {
+                if (cl.obs_mask64 == obs_mask64 && cl.obs_hash == obs_hash) return ci;
+            } else {
+                if (cl.obs_hash == obs_hash &&
+                    obs_words_equal(fws.class_obs_words.data() + static_cast<std::size_t>(cl.obs_word_off),
+                                    obs_words.data(), ow)) {
+                    return ci;
+                }
+            }
+        }
+        if (fws.class_count >= FeedWorkspace::kMaxClasses) {
+            // Replace highest-energy class only if this candidate has strictly lower energy.
+            std::uint32_t worst = 0u;
+            for (std::uint32_t ci = 1u; ci < fws.class_count; ++ci) {
+                if (fws.classes[ci].min_energy > fws.classes[worst].min_energy) worst = ci;
+            }
+            if (energy >= fws.classes[worst].min_energy - 1e-9) return kInvalidIndex;
+            // F-03: Orphan all live pool candidates belonging to the evicted class so they
+            // never masquerade as the brand-new class in dedup, saddle protection, or BFS seeding.
+            for (std::uint32_t s = 0; s < fws.pool_count; ++s) {
+                if (fws.pool_meta[s].class_id == worst) {
+                    fws.pool_meta[s].class_id = kInvalidIndex;
+                }
+            }
+            auto& cl = fws.classes[worst];
+            cl.obs_mask64       = obs_mask64;
+            cl.obs_hash         = obs_hash;
+            cl.min_energy       = energy;
+            cl.entropy          = 0.0;
+            cl.free_energy      = energy;
+            cl.saddle_slot      = slot;
+            cl.votes            = 0u;
+            cl.min_energy_votes = 0u;
+            if (ow > 0u) {
+                std::copy_n(obs_words.data(), ow,
+                            fws.class_obs_words.data() + static_cast<std::size_t>(cl.obs_word_off));
+            }
+            class_replaced = true;
+            return worst;
+        }
+        const std::uint32_t ci = fws.class_count++;
+        auto& cl = fws.classes[ci];
+        cl.obs_mask64       = obs_mask64;
+        cl.obs_hash         = obs_hash;
+        cl.min_energy       = energy;
+        cl.entropy          = 0.0;
+        cl.free_energy      = energy;
+        cl.saddle_slot      = slot;
+        cl.votes            = 0u;
+        cl.min_energy_votes = 0u;
+        cl.obs_word_off     = (ow > 0u) ? static_cast<std::uint32_t>(ci * ow) : 0u;
+        if (ow > 0u) {
+            std::copy_n(obs_words.data(), ow,
+                        fws.class_obs_words.data() + static_cast<std::size_t>(cl.obs_word_off));
+        }
+        return ci;
+    };
+
+    const std::uint32_t cid = find_or_add_class();
+    if (cid == kInvalidIndex) return kInvalidIndex;
+    class_id_out = cid;
+    if (class_replaced_out) *class_replaced_out = class_replaced;
+
+    // 4. Commit candidate bits & metadata into the reserved slot.
+    if (!evicted) {
+        ++fws.pool_count;
+    }
     feed_pack_bits(cand.data(), fws.pool_bits.data() + static_cast<std::size_t>(slot) * wpc, n, wpc);
     if (ow > 0u) {
         std::copy_n(obs_words.data(), ow, fws.pool_obs_words.data() + static_cast<std::size_t>(slot) * ow);
@@ -933,7 +960,15 @@ std::uint32_t feed_insert_candidate(const FeedPlan& /*plan*/,
     meta.origin     = origin;
     meta.from_bp    = from_bp;
 
-    hash_slot_insert(fws.pool_seen, fws.pool_seen_gen, zhash, slot);
+    // F-04: On eviction, rebuild pool_seen from live pool entries so zero stale slots leak.
+    if (evicted) {
+        hash_slot_reset(fws.pool_seen, fws.pool_seen_gen);
+        for (std::uint32_t s = 0; s < fws.pool_count; ++s) {
+            hash_slot_insert(fws.pool_seen, fws.pool_seen_gen, fws.pool_meta[s].zhash, s);
+        }
+    } else {
+        hash_slot_insert(fws.pool_seen, fws.pool_seen_gen, zhash, slot);
+    }
 
     auto& cl = fws.classes[cid];
     if (cl.saddle_slot >= fws.pool_count || fws.pool_meta[cl.saddle_slot].class_id != cid ||
@@ -1014,22 +1049,42 @@ std::uint32_t feed_disjoint_recombine(const TannerGraph& graph,
         }
     };
 
+    auto preserves_syndrome = [&](const Bit* a, const Bit* b) noexcept -> bool {
+        const Index* __restrict rp = graph.csr_row_ptr().data();
+        const Index* __restrict ci = graph.csr_col_idx().data();
+        for (std::size_t r = 0; r < m; ++r) {
+            Bit parity = 0u;
+            for (Index e = rp[r]; e < rp[r + 1u]; ++e) {
+                const Index v = ci[e];
+                parity ^= static_cast<Bit>((a[v] ^ b[v]) & 1u);
+            }
+            if (parity != 0u) return false;
+        }
+        return true;
+    };
+
     std::uint32_t added = 0u;
     constexpr double kEps = -1e-6;
 
     for (std::size_t ia = 0; ia < use_k; ++ia) {
         const std::uint32_t sa = pair_slots[ia];
-        const std::uint64_t* wa = fws.pool_bits.data() + static_cast<std::size_t>(sa) * wpc;
-        feed_unpack_bits(wa, fws.frag_base_a.data(), n);
+        // F-01: Snapshot parent A packed words and unpacked bits into pre-allocated scratch
+        // so pool evictions during recombination never corrupt subsequent ib iterations.
+        std::copy_n(fws.pool_bits.data() + static_cast<std::size_t>(sa) * wpc,
+                    wpc, fws.frag_words_a.data());
+        feed_unpack_bits(fws.frag_words_a.data(), fws.frag_base_a.data(), n);
 
         for (std::size_t ib = ia + 1u; ib < use_k; ++ib) {
             const std::uint32_t sb = pair_slots[ib];
-            const std::uint64_t* wb = fws.pool_bits.data() + static_cast<std::size_t>(sb) * wpc;
+            // F-01: Snapshot parent B packed words and unpacked bits BEFORE Direction A can evict sb.
+            std::copy_n(fws.pool_bits.data() + static_cast<std::size_t>(sb) * wpc,
+                        wpc, fws.frag_words_b.data());
+            feed_unpack_bits(fws.frag_words_b.data(), fws.frag_base_b.data(), n);
 
-            // Compute delta = e_a XOR e_b using AVX-512F/AVX2/64-bit word XOR.
+            // Compute delta = e_a XOR e_b from immutable snapshots.
             std::uint64_t any = 0ULL;
             for (std::size_t kw = 0; kw < wpc; ++kw) {
-                const std::uint64_t d = wa[kw] ^ wb[kw];
+                const std::uint64_t d = fws.frag_words_a[kw] ^ fws.frag_words_b[kw];
                 fws.delta_words[kw] = d;
                 any |= d;
             }
@@ -1069,38 +1124,51 @@ std::uint32_t feed_disjoint_recombine(const TannerGraph& graph,
                 }
             }
 
+            // F-01: Guarantee H * delta == 0 (implies every detector-disjoint component satisfies H * delta_i == 0).
+            bool delta_syndrome_ok = true;
+            for (const Index c : fws.frag_active_dets) {
+                if (fws.frag_det_parity[c] & 1u) {
+                    delta_syndrome_ok = false;
+                    break;
+                }
+            }
+
             // Collect component roots & compute exact delta energy relative to e_a.
             fws.frag_roots.clear();
             bool has_isolated_var = false;
             double iso_de = 0.0;
-            for (const Index v : fws.frag_delta_vars) {
-                const Index beg = csc_ptr[v];
-                const Index end = csc_ptr[v + 1u];
-                const double dv = (fws.frag_base_a[v] & 1u) ? -w[v] : w[v];
-                if (beg == end) {
-                    has_isolated_var = true;
-                    iso_de += dv;
-                    continue;
+            if (delta_syndrome_ok) {
+                for (const Index v : fws.frag_delta_vars) {
+                    const Index beg = csc_ptr[v];
+                    const Index end = csc_ptr[v + 1u];
+                    const double dv = (fws.frag_base_a[v] & 1u) ? -w[v] : w[v];
+                    if (beg == end) {
+                        has_isolated_var = true;
+                        iso_de += dv;
+                        continue;
+                    }
+                    const Index r = frag_find(fws.frag_dsu_parent, csc_row[beg]);
+                    if (fws.frag_root_to_id[r] == kInvalidIndex) {
+                        const Index cid = static_cast<Index>(fws.frag_roots.size());
+                        fws.frag_root_to_id[r] = cid;
+                        fws.frag_roots.push_back(r);
+                        fws.frag_comp_de[cid] = 0.0;
+                    }
+                    fws.frag_comp_de[fws.frag_root_to_id[r]] += dv;
                 }
-                const Index r = frag_find(fws.frag_dsu_parent, csc_row[beg]);
-                if (fws.frag_root_to_id[r] == kInvalidIndex) {
-                    const Index cid = static_cast<Index>(fws.frag_roots.size());
-                    fws.frag_root_to_id[r] = cid;
-                    fws.frag_roots.push_back(r);
-                    fws.frag_comp_de[cid] = 0.0;
-                }
-                fws.frag_comp_de[fws.frag_root_to_id[r]] += dv;
             }
 
             const std::size_t num_comp = fws.frag_roots.size();
             // Need at least 2 disjoint components to yield a strictly novel combination beyond {e_a, e_b}!
             const std::size_t total_frags = num_comp + (has_isolated_var ? 1u : 0u);
 
-            bool any_neg_a = (has_isolated_var && iso_de < kEps);
-            bool any_neg_b = (has_isolated_var && -iso_de < kEps);
-            for (std::size_t ci = 0; ci < num_comp; ++ci) {
-                if (fws.frag_comp_de[ci] < kEps) any_neg_a = true;
-                if (-fws.frag_comp_de[ci] < kEps) any_neg_b = true;
+            bool any_neg_a = delta_syndrome_ok && (has_isolated_var && iso_de < kEps);
+            bool any_neg_b = delta_syndrome_ok && (has_isolated_var && -iso_de < kEps);
+            if (delta_syndrome_ok) {
+                for (std::size_t ci = 0; ci < num_comp; ++ci) {
+                    if (fws.frag_comp_de[ci] < kEps) any_neg_a = true;
+                    if (-fws.frag_comp_de[ci] < kEps) any_neg_b = true;
+                }
             }
 
             // Try applying all energy-lowering fragments to e_a (D(delta_i) == 0).
@@ -1126,22 +1194,25 @@ std::uint32_t feed_disjoint_recombine(const TannerGraph& graph,
                     std::uint64_t cz = 0ULL;
                     feed_compute_energy_and_hash(plan, true_prior_d, fws.frag_cand, ce, cz);
                     feed_greedy_valley_descent(plan, fws, true_prior_d, fws.frag_cand, ce, cz);
-                    std::uint64_t om = 0ULL, oh = 0ULL;
-                    compute_obs_for_cand(fws.frag_cand.data(), om, oh);
-                    std::uint32_t out_cid = 0u;
-                    bool is_new = false;
-                    const std::uint32_t sl = feed_insert_candidate(
-                        plan, fws, fws.frag_cand, ce, cz, om, oh,
-                        ow > 0u ? std::span<const std::uint64_t>(fws.cand_obs_words.data(), ow)
-                                : std::span<const std::uint64_t>{},
-                        DecodeStage::FEED, /*from_bp=*/false, out_cid, is_new);
-                    if (sl != kInvalidIndex && is_new) ++added;
+                    const bool syn_ok = preserves_syndrome(fws.frag_cand.data(), fws.frag_base_a.data());
+                    assert(syn_ok);
+                    if (syn_ok) {
+                        std::uint64_t om = 0ULL, oh = 0ULL;
+                        compute_obs_for_cand(fws.frag_cand.data(), om, oh);
+                        std::uint32_t out_cid = 0u;
+                        bool is_new = false;
+                        const std::uint32_t sl = feed_insert_candidate(
+                            plan, fws, fws.frag_cand, ce, cz, om, oh,
+                            ow > 0u ? std::span<const std::uint64_t>(fws.cand_obs_words.data(), ow)
+                                    : std::span<const std::uint64_t>{},
+                            DecodeStage::FEED, /*from_bp=*/false, out_cid, is_new);
+                        if (sl != kInvalidIndex && is_new) ++added;
+                    }
                 }
             }
 
-            // Symmetric direction: apply energy-lowering fragments to e_b (dE_b = -dE_a).
+            // Symmetric direction: apply energy-lowering fragments to snapshotted e_b (dE_b = -dE_a).
             if (total_frags >= 2u && any_neg_b) {
-                feed_unpack_bits(wb, fws.frag_base_b.data(), n);
                 std::copy_n(fws.frag_base_b.data(), n, fws.frag_cand.data());
                 bool applied_any = false;
                 for (const Index v : fws.frag_delta_vars) {
@@ -1163,16 +1234,20 @@ std::uint32_t feed_disjoint_recombine(const TannerGraph& graph,
                     std::uint64_t cz = 0ULL;
                     feed_compute_energy_and_hash(plan, true_prior_d, fws.frag_cand, ce, cz);
                     feed_greedy_valley_descent(plan, fws, true_prior_d, fws.frag_cand, ce, cz);
-                    std::uint64_t om = 0ULL, oh = 0ULL;
-                    compute_obs_for_cand(fws.frag_cand.data(), om, oh);
-                    std::uint32_t out_cid = 0u;
-                    bool is_new = false;
-                    const std::uint32_t sl = feed_insert_candidate(
-                        plan, fws, fws.frag_cand, ce, cz, om, oh,
-                        ow > 0u ? std::span<const std::uint64_t>(fws.cand_obs_words.data(), ow)
-                                : std::span<const std::uint64_t>{},
-                        DecodeStage::FEED, /*from_bp=*/false, out_cid, is_new);
-                    if (sl != kInvalidIndex && is_new) ++added;
+                    const bool syn_ok = preserves_syndrome(fws.frag_cand.data(), fws.frag_base_b.data());
+                    assert(syn_ok);
+                    if (syn_ok) {
+                        std::uint64_t om = 0ULL, oh = 0ULL;
+                        compute_obs_for_cand(fws.frag_cand.data(), om, oh);
+                        std::uint32_t out_cid = 0u;
+                        bool is_new = false;
+                        const std::uint32_t sl = feed_insert_candidate(
+                            plan, fws, fws.frag_cand, ce, cz, om, oh,
+                            ow > 0u ? std::span<const std::uint64_t>(fws.cand_obs_words.data(), ow)
+                                    : std::span<const std::uint64_t>{},
+                            DecodeStage::FEED, /*from_bp=*/false, out_cid, is_new);
+                        if (sl != kInvalidIndex && is_new) ++added;
+                    }
                 }
             }
 

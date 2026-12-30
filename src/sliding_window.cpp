@@ -207,6 +207,8 @@ SlidingWindowResult SlidingWindowDecoder::decode(std::span<const Bit> syndrome,
             case DecodeStage::Stage2:  ++out.stage2_hits; break;
             case DecodeStage::Stage3a: ++out.stage3a_hits; break;
             case DecodeStage::Stage3b: ++out.stage3b_hits; break;
+            case DecodeStage::Stage3c: ++out.stage3c_hits; break;
+            case DecodeStage::FEED:    ++out.feed_hits; break;
             default:                   all_ok = false; break;
         }
         if (!wr.converged) all_ok = false;

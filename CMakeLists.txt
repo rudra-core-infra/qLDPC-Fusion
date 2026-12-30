@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(qldpc_fusion VERSION 7.1.0 LANGUAGES CXX)
+project(qldpc_fusion VERSION 7.1.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -38,8 +38,8 @@ target_compile_options(qldpc_core PUBLIC
 
 target_link_libraries(qldpc_core PUBLIC Threads::Threads)
 
-if(QLDPC_NATIVE_OPT AND CMAKE_BUILD_TYPE STREQUAL "Release")
-    target_compile_options(qldpc_core PUBLIC -march=native)
+if(QLDPC_NATIVE_OPT AND NOT QLDPC_PORTABLE)
+    target_compile_options(qldpc_core PRIVATE $<$<CONFIG:Release>:-march=native>)
 endif()
 
 add_executable(qldpc_bench src/main.cpp)

@@ -26,12 +26,6 @@ namespace {
 
 using namespace qldpc;
 
-constexpr std::uint64_t kDetSeedSalt = 0x9E3779B97F4A7C15ULL;
-
-inline std::uint64_t shot_deterministic_seed(std::uint64_t base_seed, size_t shot_idx) noexcept {
-    return base_seed ^ (static_cast<std::uint64_t>(shot_idx) * kDetSeedSalt);
-}
-
 void write_err(char* err_buf, size_t err_cap, const std::string& msg) noexcept {
     if (!err_buf || err_cap == 0) return;
     const size_t n = std::min(err_cap - 1u, msg.size());
@@ -272,11 +266,8 @@ struct qldpc_decoder {
             std::span<const uint8_t> d_in(job_det_packed + s * det_bps, det_bps);
             qldpc::b8_unpack_shot(d_in, num_detectors, slot.det_buf);
 
-            const std::uint64_t s_seed = (cfg_cpp.accuracy_mode || cfg_cpp.ensemble_size > 1u || cfg_cpp.enable_feed)
-                ? base_seed
-                : shot_deterministic_seed(base_seed, s);
-            if (use_window) slot.win_dec->reseed(s_seed);
-            else slot.full_dec->reseed(s_seed);
+            if (use_window) slot.win_dec->reseed(base_seed);
+            else slot.full_dec->reseed(base_seed);
 
             const int conv = decode_with_engine(
                 slot.full_dec.get(), slot.win_dec.get(),
@@ -527,7 +518,7 @@ qldpc_config_t qldpc_nuclear_config(void) {
 }
 
 const char* qldpc_version(void) {
-    return "7.1.0";
+    return "7.1.1";
 }
 
 const char* qldpc_simd_isa(void) {
@@ -595,12 +586,27 @@ qldpc_decoder_t* qldpc_create_from_csr(size_t num_checks,
         return nullptr;
     }
     try {
-        std::vector<std::pair<qldpc::Index, qldpc::Index>> edges;
-        edges.reserve(row_ptr[num_checks]);
+        if (row_ptr[0] != 0u) {
+            throw std::invalid_argument("CSR row_ptr[0] must be 0");
+        }
         for (size_t r = 0; r < num_checks; ++r) {
             if (row_ptr[r] > row_ptr[r + 1u]) {
                 throw std::invalid_argument("CSR row_ptr is not non-decreasing");
             }
+        }
+        if (num_obs > 0) {
+            if (obs_row_ptr[0] != 0u) {
+                throw std::invalid_argument("CSR obs_row_ptr[0] must be 0");
+            }
+            for (size_t r = 0; r < num_obs; ++r) {
+                if (obs_row_ptr[r] > obs_row_ptr[r + 1u]) {
+                    throw std::invalid_argument("obs_row_ptr is not non-decreasing");
+                }
+            }
+        }
+        std::vector<std::pair<qldpc::Index, qldpc::Index>> edges;
+        edges.reserve(row_ptr[num_checks]);
+        for (size_t r = 0; r < num_checks; ++r) {
             for (uint32_t e = row_ptr[r]; e < row_ptr[r + 1u]; ++e) {
                 if (col_idx[e] >= num_vars) {
                     throw std::out_of_range("CSR col_idx out of bounds");
@@ -621,9 +627,6 @@ qldpc_decoder_t* qldpc_create_from_csr(size_t num_checks,
         dem.l.cols = num_vars;
         dem.l.data.assign(num_obs * num_vars, 0u);
         for (size_t r = 0; r < num_obs; ++r) {
-            if (obs_row_ptr[r] > obs_row_ptr[r + 1u]) {
-                throw std::invalid_argument("obs_row_ptr is not non-decreasing");
-            }
             for (uint32_t e = obs_row_ptr[r]; e < obs_row_ptr[r + 1u]; ++e) {
                 if (obs_col_idx[e] >= num_vars) {
                     throw std::out_of_range("obs_col_idx out of bounds");
@@ -752,11 +755,8 @@ int qldpc_decode_batch_mt(qldpc_decoder_t* dec,
             std::span<const uint8_t> d_in(det_packed_b8 + s * det_bps, det_bps);
             qldpc::b8_unpack_shot(d_in, dec->num_detectors, dec->det_buf);
 
-            const std::uint64_t s_seed = (dec->cfg_cpp.accuracy_mode || dec->cfg_cpp.ensemble_size > 1u || dec->cfg_cpp.enable_feed)
-                ? dec->base_seed
-                : shot_deterministic_seed(dec->base_seed, s);
-            if (dec->use_window) dec->win_dec->reseed(s_seed);
-            else dec->full_dec->reseed(s_seed);
+            if (dec->use_window) dec->win_dec->reseed(dec->base_seed);
+            else dec->full_dec->reseed(dec->base_seed);
 
             const int conv = dec->decode_internal(dec->det_buf, obs_span, {});
             conv_total += static_cast<size_t>(conv != 0);
@@ -818,11 +818,8 @@ int qldpc_decode_batch_mt(qldpc_decoder_t* dec,
             std::span<const uint8_t> d_in(det_packed_b8 + s * det_bps, det_bps);
             qldpc::b8_unpack_shot(d_in, dec->num_detectors, dec->det_buf);
 
-            const std::uint64_t s_seed = (dec->cfg_cpp.accuracy_mode || dec->cfg_cpp.ensemble_size > 1u || dec->cfg_cpp.enable_feed)
-                ? dec->base_seed
-                : shot_deterministic_seed(dec->base_seed, s);
-            if (dec->use_window) dec->win_dec->reseed(s_seed);
-            else dec->full_dec->reseed(s_seed);
+            if (dec->use_window) dec->win_dec->reseed(dec->base_seed);
+            else dec->full_dec->reseed(dec->base_seed);
 
             const int conv = dec->decode_internal(dec->det_buf, obs_span, {});
             conv_total += static_cast<size_t>(conv != 0);

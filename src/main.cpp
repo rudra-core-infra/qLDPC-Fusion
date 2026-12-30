@@ -8,6 +8,7 @@
 #include "qldpc/stats.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -39,6 +40,58 @@ std::string make_timestamp() {
     std::ostringstream oss;
     oss << std::put_time(&tm_buf, "%Y%m%d_%H%M%S");
     return oss.str();
+}
+
+std::string json_escape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8u);
+    static constexpr char kHex[] = "0123456789abcdef";
+    for (unsigned char ch : s) {
+        switch (ch) {
+            case '"':  out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b";  break;
+            case '\f': out += "\\f";  break;
+            case '\n': out += "\\n";  break;
+            case '\r': out += "\\r";  break;
+            case '\t': out += "\\t";  break;
+            default:
+                if (ch < 0x20u) {
+                    out += "\\u00";
+                    out.push_back(kHex[(ch >> 4u) & 0x0Fu]);
+                    out.push_back(kHex[ch & 0x0Fu]);
+                } else {
+                    out.push_back(static_cast<char>(ch));
+                }
+                break;
+        }
+    }
+    return out;
+}
+
+std::uint64_t parse_u64_cli(const std::string& raw, const char* flag, int base = 10) {
+    std::size_t pos = 0;
+    while (pos < raw.size() && std::isspace(static_cast<unsigned char>(raw[pos]))) ++pos;
+    if (pos >= raw.size() || raw[pos] == '-') {
+        throw std::invalid_argument(std::string(flag) + " must be a non-negative integer, got '" + raw + "'");
+    }
+    std::size_t end = 0;
+    const unsigned long long val = std::stoull(raw, &end, base);
+    while (end < raw.size() && std::isspace(static_cast<unsigned char>(raw[end]))) ++end;
+    if (end != raw.size()) {
+        throw std::invalid_argument(std::string("Invalid integer for ") + flag + ": '" + raw + "'");
+    }
+    return static_cast<std::uint64_t>(val);
+}
+
+int parse_threads_cli(const std::string& raw) {
+    std::size_t end = 0;
+    const int val = std::stoi(raw, &end);
+    while (end < raw.size() && std::isspace(static_cast<unsigned char>(raw[end]))) ++end;
+    if (end != raw.size() || val < 0) {
+        throw std::invalid_argument("--threads must be a non-negative integer (0 = auto), got '" + raw + "'");
+    }
+    return val;
 }
 
 std::string sanitize_tag(const std::string& s) {
@@ -218,7 +271,7 @@ bool run_builtin_self_test(bool save_json = false) {
            << "  \"steane_7_1_3\": \"PASS\",\n"
            << "  \"bb_72_12_6_css\": \"PASS\",\n"
            << "  \"bb_144_12_12_css\": \"PASS\",\n"
-           << "  \"zero_alloc_verified\": true,\n"
+           << "  \"zero_alloc_verified\": false,\n"
            << "  \"bb144_hot_working_set_bytes\": " << fp144.hot_working_set_bytes << ",\n"
            << "  \"bb144_hot_cache_tier\": \"" << fp144.hot_cache_tier << "\"\n"
            << "}\n";
@@ -724,10 +777,10 @@ int run_batch_b8_mode(const StimDEM& dem,
     js << std::fixed << std::setprecision(6)
        << "{\n"
        << "  \"mode\": \"batch_b8\",\n"
-       << "  \"version\": \"7.1.0\",\n"
+       << "  \"version\": \"7.1.1\",\n"
        << "  \"simd_isa\": \"" << simd::isa_name() << "\",\n"
        << "  \"threads\": " << eff_threads << ",\n"
-       << "  \"dem\": \"" << dem.name << "\",\n"
+       << "  \"dem\": \"" << json_escape(dem.name) << "\",\n"
        << "  \"detectors\": " << nd << ",\n"
        << "  \"mechanisms\": " << nm << ",\n"
        << "  \"observables\": " << no << ",\n"
@@ -756,7 +809,7 @@ int run_batch_b8_mode(const StimDEM& dem,
         std::cout << js.str();
     } else {
         std::cout << "=================================================================\n"
-                  << "qLDPC-Fusion v7.1.0 Stim .b8 Batch Benchmark\n"
+                  << "qLDPC-Fusion v7.1.1 Stim .b8 Batch Benchmark\n"
                   << "=================================================================\n"
                   << "DEM               : " << dem.name << " (det=" << nd << ", mech=" << nm << ", obs=" << no << ")\n"
                   << "Engine            : SIMD=" << simd::isa_name() << " | threads=" << eff_threads
@@ -819,6 +872,7 @@ int main(int argc, char** argv) {
         bool decode_stdin     = false;
         bool mem_report       = false;
         bool custom_code_flag = false;
+        bool seed_flag        = false;
 
         BenchmarkOptions opts{};
 
@@ -842,14 +896,14 @@ int main(int argc, char** argv) {
             else if (arg == "--lz") lz_path = require_arg(i, argc, argv, "--lz");
             else if (arg == "--dem") dem_path = require_arg(i, argc, argv, "--dem");
             else if (arg == "--batch-b8")      batch_b8 = true;
-            else if (arg == "--threads")       num_threads = std::stoi(require_arg(i, argc, argv, "--threads"));
+            else if (arg == "--threads")       num_threads = parse_threads_cli(require_arg(i, argc, argv, "--threads"));
             else if (arg == "--dets-b8")       dets_b8_path = require_arg(i, argc, argv, "--dets-b8");
             else if (arg == "--obs-b8")        obs_b8_path = require_arg(i, argc, argv, "--obs-b8");
             else if (arg == "--out-b8")        out_b8_path = require_arg(i, argc, argv, "--out-b8");
             else if (arg == "--gen-b8-prefix") gen_b8_prefix = require_arg(i, argc, argv, "--gen-b8-prefix");
-            else if (arg == "--num-rounds")    num_rounds = std::stoull(require_arg(i, argc, argv, "--num-rounds"));
-            else if (arg == "--window-size")   window_size = std::stoull(require_arg(i, argc, argv, "--window-size"));
-            else if (arg == "--commit-size")   commit_size = std::stoull(require_arg(i, argc, argv, "--commit-size"));
+            else if (arg == "--num-rounds")    num_rounds = parse_u64_cli(require_arg(i, argc, argv, "--num-rounds"), "--num-rounds");
+            else if (arg == "--window-size")   window_size = parse_u64_cli(require_arg(i, argc, argv, "--window-size"), "--window-size");
+            else if (arg == "--commit-size")   commit_size = parse_u64_cli(require_arg(i, argc, argv, "--commit-size"), "--commit-size");
             else if (arg == "--noise") {
                 const std::string m = require_arg(i, argc, argv, "--noise");
                 if (m == "depol" || m == "depolarizing") opts.noise_model = NoiseModel::Depolarizing;
@@ -1076,12 +1130,19 @@ int main(int argc, char** argv) {
                     throw std::invalid_argument("Unknown preset: " + preset + " (use fast, feed, realtime, challenge, or nuclear)");
                 }
             }
-            else if (arg == "--shots")        opts.shots = std::stoull(require_arg(i, argc, argv, "--shots"));
-            else if (arg == "--max-errors")   opts.target_errors = std::stoull(require_arg(i, argc, argv, "--max-errors"));
-            else if (arg == "--warmup")       opts.warmup_shots = std::stoull(require_arg(i, argc, argv, "--warmup"));
+            else if (arg == "--shots")        opts.shots = parse_u64_cli(require_arg(i, argc, argv, "--shots"), "--shots");
+            else if (arg == "--max-errors")   opts.target_errors = parse_u64_cli(require_arg(i, argc, argv, "--max-errors"), "--max-errors");
+            else if (arg == "--warmup")       opts.warmup_shots = parse_u64_cli(require_arg(i, argc, argv, "--warmup"), "--warmup");
             else if (arg == "--p")            opts.error_rate_p = std::stod(require_arg(i, argc, argv, "--p"));
-            else if (arg == "--seed")         opts.seed = std::stoull(require_arg(i, argc, argv, "--seed"), nullptr, 0);
+            else if (arg == "--seed") {
+                opts.seed = parse_u64_cli(require_arg(i, argc, argv, "--seed"), "--seed", 0);
+                seed_flag = true;
+            }
             else throw std::invalid_argument("Unknown flag: " + arg);
+        }
+
+        if (seed_flag) {
+            opts.decoder.relay.seed = opts.seed;
         }
 
         if (self_test)  return run_builtin_self_test(save_json) ? 0 : 1;

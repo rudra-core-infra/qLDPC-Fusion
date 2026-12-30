@@ -74,7 +74,7 @@ class BinaryDistribution(Distribution):
 setup(
     distclass=BinaryDistribution,
     name="qldpc-fusion",
-    version="7.1.0",
+    version="7.1.1",
     package_dir={"": "python"},
     packages=["qldpc_fusion"],
     package_data={"qldpc_fusion": ["*.so"]},

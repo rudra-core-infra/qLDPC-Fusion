@@ -1,5 +1,51 @@
 # Forensic Core Audit Report (`qLDPC-Fusion` v7.1.0)
 
+## Pass 2 Forensic Bug-Fix Ledger (Batches 1–3)
+
+### Batch 1 — P0 Soundness Fixes (`F-01`..`F-05`) — **FIXED**
+| ID | Severity | Location | Resolution |
+|---|---|---|---|
+| **F-01** | P0 | `include/qldpc/feed.hpp`, `src/feed.cpp` (`feed_disjoint_recombine`) | Snapshotted both parent candidates (`frag_words_a`, `frag_words_b`) into pre-allocated workspace buffers before calling `feed_insert_candidate()` in Direction A so pool eviction never corrupts Direction B or later `ib` iterations. Added delta-syndrome verification (`frag_det_parity`) with `assert` and runtime guard preserving `H * e == s`. |
+| **F-02** | P0 | `src/feed.cpp` (`feed_insert_candidate`) | Reserved/evicted pool slot *before* mutating `fws.classes` so rejected inserts when the pool is full of saddles never create phantom classes. |
+| **F-03** | P0 | `include/qldpc/feed.hpp`, `src/feed.cpp`, `src/decoder.cpp` | Orphans `pool_meta[s].class_id = kInvalidIndex` on class eviction, returns `*class_replaced_out = true`, and clears `feed_class_member_mask[cid]` in `decoder.cpp`. |
+| **F-04** | P0 | `src/feed.cpp` (`feed_insert_candidate`) | Rebuilds `pool_seen` from live `pool_meta[0..pool_count)` entries upon eviction so deduplication stays intact past 512 inserts/evictions. |
+| **F-05** | P0 | `include/qldpc/sliding_window.hpp`, `src/sliding_window.cpp` | Added `stage3c_hits`, `feed_hits`, and explicit `DecodeStage::Stage3c` / `DecodeStage::FEED` cases so sliding-window decoding treats both stages as converged. |
+
+### Batch 2 — P1 Fixes (`F-06`..`F-11`) — **FIXED**
+| ID | Severity | Location | Resolution |
+|---|---|---|---|
+| **F-06** | P1 | `src/feed.cpp` (`feed_greedy_valley_descent`) | Added explicit `q_count` circular queue counter eliminating `q_head == q_tail` full-vs-empty ambiguity when all `n` faults are active. |
+| **F-07** | P1 | `src/decoder.cpp`, `src/c_api.cpp`, `include/qldpc/c_api.h` | Moved `ws_.rng.reseed(base_shot_seed)` outside `if (acc_mode)` and removed shot-index seeding (`kDetSeedSalt` / `shot_deterministic_seed`) so fast mode is bit-exact across `single == batch == unpacked == MT(1) == MT(N) == chunked == reversed`. |
+| **F-08** | P1 | `src/decoder.cpp`, `src/c_api.cpp`, `tests/test_f08_sinter.py` | Verified Sinter fast-mode `chunk_size` (`0, 1, 17, 64`), thread-count (`1, 4`), and reversed-order bit-exact determinism in both pure-bytes and NumPy paths. |
+| **F-09** | P1 | `src/c_api.cpp` (`qldpc_create_from_csr`) | Validated `row_ptr[0] == 0`, `row_ptr` monotonicity, `obs_row_ptr[0] == 0`, and `obs_row_ptr` monotonicity *before* `edges.reserve(row_ptr[num_checks])` or indexing `col_idx`/`obs_col_idx`. |
+| **F-10** | P1 | `src/dem_loader.cpp` (`execute_dem_block`) | Tracked exact matching `close_col` in multi-line repeat blocks and executed trailing directives after closing `}` once outside the repeat loop for both inline and multi-line `repeat` blocks (including nested blocks sharing the closing line). |
+| **F-11** | P1 | `src/dem_loader.cpp` (`execute_dem_block`) | Added `uint64_t` addition-overflow and `>= kInvalidIndex` checks throwing `std::overflow_error` in `detector` and `logical_observable`. |
+
+### Batch 3 — P2/P3 Polish (`F-12`..`F-18`, `F-20`..`F-22`) — **FIXED**
+| ID | Severity | Location | Resolution |
+|---|---|---|---|
+| **F-12** | P2 | `src/decoder.cpp` (`run_stage3c_residual_beam_astar`) | Shared a single non-negative `astar_step_cost(j)` lambda (`std::max(0.05, true_prior_d[j] - 0.25 * std::max(0.0, -bp_post[j]))`) for both `astar_min_inc_llr[d]` and `step_cost`, removing `std::fabs` so the heuristic remains strictly admissible when `p > 0.5` (`true_prior_d[j] < 0`). |
+| **F-13** | P2 | `src/decoder.cpp` (`feed_lower_and_insert`, `feed_consensus_reached`) | Widened `feed_class_member_mask` to zero-alloc fixed `uint64_t[kMaxClasses][2]` (128 members) with `member < 128` overflow guard, eliminating `member & 63u` modulo aliasing for `ensemble_size > 64`. |
+| **F-14** | P2 | `src/main.cpp` | Propagated CLI `--seed` into `opts.decoder.relay.seed` after argument parsing so `--batch-b8 --dets-b8 --seed <N>` controls the decoder seed regardless of `--preset` flag order. |
+| **F-15** | P2 | `src/main.cpp` | Added `parse_u64_cli()` (rejecting leading `-` and trailing garbage) for `--shots`, `--max-errors`, `--warmup`, `--num-rounds`, `--window-size`, `--commit-size`, and `--seed`; added `parse_threads_cli()` rejecting `--threads < 0` while preserving `0 = auto`. |
+| **F-16** | P2 | `src/main.cpp`, `src/benchmark.cpp` | Added `json_escape()` for `dem.name`, `code_name`, `config_label`, `hot_cache_tier`, and `total_cache_tier`. Replaced raw enum integer comparison in `worst_stage()` with explicit `stage_severity_rank()`. Changed unmeasured `"zero_alloc_verified": true` to `false` in CLI self-test and benchmark JSON. |
+| **F-17** | P2 | `python/qldpc_fusion/sinter_decoder.py` | Initialized `self._handle = 0` / `self._lib = lib` at the start of `QLDPCFusionCompiledDecoder.__init__` so `__del__` never raises `AttributeError` (and assigned `handle` before validation to avoid leaking). Validated `0 <= n_threads <= 2**31 - 1`. Short-circuited `num_shots == 0` before checking `det_bytes_per_shot == 0` in both the pure-bytes fallback and `decode_via_files()`. |
+| **F-18** | P2 | `src/dem_loader.cpp` (`parse_prob_in_parens`, `add_mechanism`, `parse_text`) | Replaced `std::stod` with `std::strtod` so subnormal underflow (e.g. `1e-400`, `errno == ERANGE && p == 0.0`) returns `0.0` cleanly. Erased XOR-cancelled zero-probability entries from `mech_probs` and extracted unique active entries in `parse_text()` (so cancel-then-readd emits exactly one mechanism). |
+| **F-20** | P3 | `src/b8_io.cpp` (`B8Table::load_file`) | Rejected non-empty `.b8` files (`total_bytes != 0`) when `bps == 0` (`num_bits == 0`). |
+| **F-21** | P3 | `CMakeLists.txt` | Scoped `-march=native` to `PRIVATE $<$<CONFIG:Release>:-march=native>` guarded by `QLDPC_NATIVE_OPT AND NOT QLDPC_PORTABLE` so it never leaks to downstream targets and supports multi-config generators. |
+| **F-22** | P3 | `src/decoder.cpp` (Stage-0 fast path) | Computed `res.best_weight` using `clip_d(prior_llrs[matched_v], clip_d_v)` in full FP64 instead of truncating through `MsgScalar` (`float`). Removed the now-unused local `MsgScalar clip`. |
+
+### Explicitly Skipped Items
+- **F-19 (Skipped by design):** `src/c_api.cpp` `> 0.0` guards MUST remain as-is because zero-initialized C structs (`qldpc_config_t cfg = {0};`) rely on `0.0` as the default sentinel.
+- **F-23 (Skipped by design):** `simd_kernels.hpp` direct-call NaN divergence is unreachable through `decode()` (inputs are NaN/Inf-safe clipped before entering SIMD kernels); no NaN branches were added to SIMD hot kernels.
+
+### Pass 2 Final Verified Checks
+- **Release (`AVX-512F`, `-std=c++20 -O3 -march=native -DNDEBUG -fno-math-errno -Wall -Wextra -Wpedantic -Wshadow -Werror -fPIC`):** `all shared` built with **0 warnings**; C++ tests **1,353 passed, 0 failed**; `tests/test_f08_sinter.py` **19 passed, 0 failed**; `tests/test_batch3_py.py` **29 passed, 0 failed**; `scripts/qldpc_sinter.py --self-test` **5/5 presets passed**.
+- **Portable (`QLDPC_PORTABLE=1`, `Scalar`, `-Werror`):** `all shared` built with **0 warnings**; C++ tests **1,353 passed, 0 failed**; `tests/test_f08_sinter.py` **19 passed, 0 failed**; `tests/test_batch3_py.py` **29 passed, 0 failed**; `scripts/qldpc_sinter.py --self-test` **5/5 presets passed**.
+- **ASan + UBSan + LSan (`Scalar`, `-DQLDPC_DISABLE_CUSTOM_NEW -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -Wall -Wextra -Wpedantic -Wshadow -Werror`):** **0 warnings, 0 errors, 0 leaks**, **1,353 passed, 0 failed**.
+
+---
+
 ## v7.1.0 Scope (`PanDEMonium-FEED`)
 Surgical architectural fix upgrading `qLDPC-Fusion` from v7.0.0 (`FEED-SIMD`) to **v7.1.0 (`PanDEMonium-FEED`)** — implementing **FEED Section III.3 Hybrid-FEED**: removing the regressed standalone `run_feed_decode()` bypass (15–25 iter Flooding-BP + Cluster-OSD) and routing ALL FEED-enabled presets (`feed`, `challenge`, `nuclear`) through the verified **v5.0.0 Interleaved PanDEMonium + Flooding AVX-512F + OSD-CS + Residual Beam-A*** generator, passing every valid candidate through **FEED Stages 2–4** (Greedy Valley Descent before downstream scoring, post-descent consensus early-stop, Disjoint-Fragment Recombination, and Low-Temperature Free Energy Selector $F_\ell = E_\ell - S_\ell$).
 

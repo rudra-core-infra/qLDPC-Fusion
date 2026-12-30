@@ -12,9 +12,50 @@ namespace qldpc {
 
 namespace {
 
+inline int stage_severity_rank(DecodeStage s) noexcept {
+    switch (s) {
+        case DecodeStage::Stage0:  return 1;
+        case DecodeStage::Stage1:  return 2;
+        case DecodeStage::Stage2:  return 3;
+        case DecodeStage::Stage3a: return 4;
+        case DecodeStage::Stage3b: return 5;
+        case DecodeStage::Stage3c: return 6;
+        case DecodeStage::FEED:    return 7;
+        case DecodeStage::None:    return 8;
+    }
+    return 8;
+}
+
 inline DecodeStage worst_stage(DecodeStage a, DecodeStage b) noexcept {
     if (a == DecodeStage::None || b == DecodeStage::None) return DecodeStage::None;
-    return (static_cast<int>(a) >= static_cast<int>(b)) ? a : b;
+    return (stage_severity_rank(a) >= stage_severity_rank(b)) ? a : b;
+}
+
+std::string json_escape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8u);
+    static constexpr char kHex[] = "0123456789abcdef";
+    for (unsigned char ch : s) {
+        switch (ch) {
+            case '"':  out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b";  break;
+            case '\f': out += "\\f";  break;
+            case '\n': out += "\\n";  break;
+            case '\r': out += "\\r";  break;
+            case '\t': out += "\\t";  break;
+            default:
+                if (ch < 0x20u) {
+                    out += "\\u00";
+                    out.push_back(kHex[(ch >> 4u) & 0x0Fu]);
+                    out.push_back(kHex[ch & 0x0Fu]);
+                } else {
+                    out.push_back(static_cast<char>(ch));
+                }
+                break;
+        }
+    }
+    return out;
 }
 
 void attach_obs_matrix(RelayBPDecoder& dec, const BinaryMatrix& mat) {
@@ -512,8 +553,8 @@ void print_benchmark_json(const BenchmarkReport& r, std::ostream& out) {
                                                                          : "independent_z";
     const char* sched_json = (r.bp_schedule == BPSchedule::Layered) ? "layered" : "flooding";
     out << "{\n"
-        << "  \"code_name\": \"" << r.code_name << "\",\n"
-        << "  \"config_label\": \"" << r.config_label << "\",\n"
+        << "  \"code_name\": \"" << json_escape(r.code_name) << "\",\n"
+        << "  \"config_label\": \"" << json_escape(r.config_label) << "\",\n"
         << "  \"noise_model\": \"" << noise_json << "\",\n"
         << "  \"bp_schedule\": \"" << sched_json << "\",\n"
         << "  \"num_qubits\": " << r.num_qubits << ",\n"
@@ -544,11 +585,11 @@ void print_benchmark_json(const BenchmarkReport& r, std::ostream& out) {
         << "  \"avg_iters\": " << r.avg_iters << ",\n"
         << "  \"avg_osc_flips\": " << r.avg_osc_flips << ",\n"
         << "  \"avg_osd_clusters\": " << r.avg_osd_clusters << ",\n"
-        << "  \"zero_alloc_verified\": true,\n"
+        << "  \"zero_alloc_verified\": false,\n"
         << "  \"hot_working_set_bytes\": " << r.hot_working_set_bytes << ",\n"
         << "  \"total_working_set_bytes\": " << r.total_working_set_bytes << ",\n"
-        << "  \"hot_cache_tier\": \"" << r.hot_cache_tier << "\",\n"
-        << "  \"total_cache_tier\": \"" << r.total_cache_tier << "\",\n"
+        << "  \"hot_cache_tier\": \"" << json_escape(r.hot_cache_tier) << "\",\n"
+        << "  \"total_cache_tier\": \"" << json_escape(r.total_cache_tier) << "\",\n"
         << "  \"latency_us\": {\n"
         << "    \"avg\": " << r.latency.avg_us << ",\n"
         << "    \"min\": " << r.latency.min_us << ",\n"

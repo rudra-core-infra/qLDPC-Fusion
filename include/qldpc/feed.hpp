@@ -178,6 +178,8 @@ struct FeedWorkspace {
 
     // Stage 3: Disjoint-fragment recombination scratch.
     AlignedVector<std::uint64_t>  delta_words;
+    AlignedVector<std::uint64_t>  frag_words_a;
+    AlignedVector<std::uint64_t>  frag_words_b;
     std::vector<Bit>              frag_base_a;
     std::vector<Bit>              frag_base_b;
     std::vector<Bit>              frag_cand;
@@ -274,7 +276,8 @@ std::uint32_t feed_insert_candidate(const FeedPlan& plan,
                                     DecodeStage origin,
                                     bool from_bp,
                                     std::uint32_t& class_id_out,
-                                    bool& inserted_new_out) noexcept;
+                                    bool& inserted_new_out,
+                                    bool* class_replaced_out = nullptr) noexcept;
 
 // Stage 3: Disjoint-fragment candidate recombination across top lowered candidates in pool C.
 // Discovers and lowers recombined candidates (may flip observable class to a lower-energy state).

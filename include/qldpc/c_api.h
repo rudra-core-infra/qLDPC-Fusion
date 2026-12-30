@@ -73,22 +73,22 @@ typedef struct qldpc_config {
     uint64_t seed;                   /* deterministic RNG seed */
 } qldpc_config_t;
 
-/* Return default v7.1.0 fast configuration (enable_feed=0, 0 B FEED overhead). */
+/* Return default v7.1.1 fast configuration (enable_feed=0, 0 B FEED overhead). */
 QLDPC_API qldpc_config_t qldpc_default_config(void);
 
-/* Return v7.1.0 feed preset (PanDEMonium-FEED: ens=2, race=4, sets=20, v=3, Flooding, OSD-CS=4, Beam-A*=16). */
+/* Return v7.1.1 feed preset (PanDEMonium-FEED: ens=2, race=4, sets=20, v=3, Flooding, OSD-CS=4, Beam-A*=16). */
 QLDPC_API qldpc_config_t qldpc_feed_config(void);
 
-/* Return v7.1.0 realtime preset (Flooding ens=2, race=5, conf-gate 2/4.0, coset LSE, feed_light_descent=1, A*=16). */
+/* Return v7.1.1 realtime preset (Flooding ens=2, race=5, conf-gate 2/4.0, coset LSE, feed_light_descent=1, A*=16). */
 QLDPC_API qldpc_config_t qldpc_realtime_config(void);
 
-/* Return v7.1.0 challenge preset (exact v5.0.0 challenge PanDEMonium + FEED Stages 2-4, v=5, OSD-CS=4, Beam-A*=16). */
+/* Return v7.1.1 challenge preset (exact v5.0.0 challenge PanDEMonium + FEED Stages 2-4, v=5, OSD-CS=4, Beam-A*=16). */
 QLDPC_API qldpc_config_t qldpc_challenge_config(void);
 
-/* Return v7.1.0 nuclear preset (exact v5.0.0 nuclear PanDEMonium + FEED Stages 2-4, v=7, OSD-CS=7, Beam-A*=32). */
+/* Return v7.1.1 nuclear preset (exact v5.0.0 nuclear PanDEMonium + FEED Stages 2-4, v=7, OSD-CS=7, Beam-A*=32). */
 QLDPC_API qldpc_config_t qldpc_nuclear_config(void);
 
-/* Return library version string ("7.1.0"). */
+/* Return library version string ("7.1.1"). */
 QLDPC_API const char* qldpc_version(void);
 
 /* Return active compile-time SIMD ISA string ("AVX-512F", "AVX2", or "Scalar"). */
@@ -178,8 +178,8 @@ QLDPC_API int qldpc_decode_batch(
  * Lock-free multi-core batch decode using Stim `.b8` little-endian bit-packed
  * buffers and std::thread workers (zero OpenMP dependency).
  *   num_threads : 1 = single-threaded, 0 = auto hardware_concurrency, >1 = N workers.
- * Each shot s is deterministically reseeded with `base_seed ^ (s * 0x9E3779B97F4A7C15ULL)`
- * so 1T and NT outputs are bit-for-bit identical.
+ * Each shot is deterministically reseeded from `base_seed` and its syndrome hash
+ * so 1T, NT, chunked, and reversed-order outputs are bit-for-bit identical.
  * Returns 0 on success, non-zero on invalid arguments.
  */
 QLDPC_API int qldpc_decode_batch_mt(

@@ -22,6 +22,8 @@ struct SlidingWindowResult {
     std::uint32_t stage2_hits     = 0;
     std::uint32_t stage3a_hits    = 0;
     std::uint32_t stage3b_hits    = 0;
+    std::uint32_t stage3c_hits    = 0;
+    std::uint32_t feed_hits       = 0;
     std::uint32_t max_cluster_sz  = 0;
 };
 

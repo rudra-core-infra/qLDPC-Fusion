@@ -1760,12 +1760,15 @@ void RelayBPDecoder::run_stage3c_residual_beam_astar(std::span<const Bit> raw_sy
     const Index* __restrict csc_row = graph_.csc_row_idx().data();
 
     // 1. Precompute min_incident_llr[d] for admissible lower-bound heuristic h(s_res).
+    //    Use the exact same non-negative weight formula for both heuristic and expansion
+    //    (including when p > 0.5 so true_prior_d[j] < 0).
+    auto astar_step_cost = [&](Index j) noexcept -> double {
+        return std::max(0.05, true_prior_d[j] - 0.25 * std::max(0.0, -static_cast<double>(bp_post[j])));
+    };
     for (std::size_t d = 0; d < m; ++d) {
         double min_l = std::numeric_limits<double>::infinity();
         for (Index e = csr_ptr[d]; e < csr_ptr[d + 1u]; ++e) {
-            const Index j = csr_col[e];
-            const double step_c = std::max(0.05, std::fabs(true_prior_d[j]) -
-                                           0.25 * std::max(0.0, -static_cast<double>(bp_post[j])));
+            const double step_c = astar_step_cost(csr_col[e]);
             if (step_c < min_l) min_l = step_c;
         }
         ws_.astar_min_inc_llr[d] = std::isfinite(min_l) ? min_l : 0.0;
@@ -1931,9 +1934,7 @@ void RelayBPDecoder::run_stage3c_residual_beam_astar(std::span<const Bit> raw_sy
                     }
                 }
                 if (already_flipped) continue;
-                const double step_cost = std::max(
-                    0.05,
-                    true_prior_d[j] - 0.25 * std::max(0.0, -static_cast<double>(bp_post[j])));
+                const double step_cost = astar_step_cost(j);
                 ws_.astar_cand_list.push_back(DecodeWorkspace::AStarCand{j, step_cost});
             }
             std::sort(ws_.astar_cand_list.begin(), ws_.astar_cand_list.end(),
@@ -2061,7 +2062,6 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
         return res;
     }
 
-    const MsgScalar clip     = static_cast<MsgScalar>(config_.stage1.llr_clip);
     const Scalar    clip_d_v = config_.stage1.llr_clip;
     const bool      acc_mode = config_.accuracy_mode;
     const std::uint32_t eff_ens = std::max<std::uint32_t>(1u, config_.ensemble_size);
@@ -2261,7 +2261,8 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
     // Recombination and Stage-4 Low-Temperature Free Energy Selection (F_l = E_l - S_l).
     const bool use_feed = config_.enable_feed && (ws_.feed_ws.pool_cap > 0u);
     auto& fws = ws_.feed_ws;
-    std::uint64_t feed_class_member_mask[FeedWorkspace::kMaxClasses]{};
+    constexpr std::size_t kFeedMemberMaskWords = 2u; // Covers up to 128 ensemble members (zero heap alloc).
+    std::uint64_t feed_class_member_mask[FeedWorkspace::kMaxClasses][kFeedMemberMaskWords]{};
     if (use_feed) {
         fws.reset_for_shot();
         res.feed_triggered = true;
@@ -2321,18 +2322,25 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
         compute_feed_obs(fws.run_cand, om, oh);
         std::uint32_t cid = kInvalidIndex;
         bool is_new = false;
+        bool class_replaced = false;
         (void)feed_insert_candidate(
             feed_plan_, fws, fws.run_cand, ce, cz, om, oh,
             fws.obs_words > 0u ? std::span<const std::uint64_t>(fws.cand_obs_words.data(), fws.obs_words)
                                : std::span<const std::uint64_t>{},
-            stage, from_bp, cid, is_new);
+            stage, from_bp, cid, is_new, &class_replaced);
         if (cid != kInvalidIndex && cid < fws.class_count) {
+            if (class_replaced) {
+                feed_class_member_mask[cid][0] = 0ULL;
+                feed_class_member_mask[cid][1] = 0ULL;
+            }
             auto& cl = fws.classes[cid];
             ++cl.votes;
             if (std::fabs(ce - cl.min_energy) <= 1e-5) {
                 ++cl.min_energy_votes;
             }
-            feed_class_member_mask[cid] |= (1ULL << (member & 63u));
+            if (member < kFeedMemberMaskWords * 64u) {
+                feed_class_member_mask[cid][member >> 6u] |= (1ULL << (member & 63u));
+            }
         }
         return std::span<const Bit>(fws.run_cand.data(), n);
     };
@@ -2476,7 +2484,8 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
             }
             const std::uint32_t min_members = std::min<std::uint32_t>(eff_ens, 2u);
             const std::uint32_t distinct_m =
-                static_cast<std::uint32_t>(std::popcount(feed_class_member_mask[best_cid]));
+                static_cast<std::uint32_t>(std::popcount(feed_class_member_mask[best_cid][0]) +
+                                           std::popcount(feed_class_member_mask[best_cid][1]));
             return (fws.classes[best_cid].votes >= config_.feed_votes) &&
                    (distinct_m >= min_members);
         };
@@ -3106,8 +3115,8 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
     }
 
     // ---- Single-Decoder Path (ensemble_size == 1: fast path untouched; acc_mode gains gate + Beam-A*) ----
+    ws_.rng.reseed(base_shot_seed);
     if (acc_mode) {
-        ws_.rng.reseed(base_shot_seed);
         reset_sol_table();
         if (use_coset_lse) reset_coset_table();
     }
@@ -3168,10 +3177,10 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                 res.stage                  = DecodeStage::Stage0;
                 res.total_candidates_found = 1;
                 res.ensemble_members_run   = 1u;
-                // Fixed stale-buffer bug: read matched variable's prior directly from caller's prior_llrs.
+                // Fixed stale-buffer bug: read matched variable's prior directly from caller's prior_llrs in FP64.
                 res.best_weight = (matched_v == kInvalidIndex)
                     ? 0.0
-                    : static_cast<Scalar>(clip_f(static_cast<MsgScalar>(prior_llrs[matched_v]), clip));
+                    : clip_d(prior_llrs[matched_v], clip_d_v);
                 return res;
             }
             // In accuracy_mode, record Stage-0 weight-1 hit as a candidate and keep searching.
