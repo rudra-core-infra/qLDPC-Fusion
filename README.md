@@ -139,3 +139,32 @@ See `FORENSIC_AUDIT.md` for v7.1.0 verification results (520/520 tests under Rel
 | 0.030 | S0+S1+S2+S3 | 0.00010 | 100.00 | 9.8/89.3/0.9/0.0/0.0 | 16.62 | 11.36 | 187.82 | 345.53 |
 
 At higher stress (`BB_[[144,12,12]]`, `p=0.06`, 4,000 shots), Stage 3b (Localized Cluster OSD-0) rescues the remaining 0.10% tail (4/4000 unconverged → 0/4000, `100.00%` convergence, LER `0.01875 → 0.01850`) with virtually zero latency penalty (`avg 70.22 → 69.64 µs`, `p99 938.7 → 932.1 µs`).
+
+## Large-Scale Stress, Waterfall & 100k-Shot Endurance (v7.1.1)
+
+Measured natively on **AMD Ryzen 5 8600G (`AVX-512F`, 8 threads)** after the `v7.1.1` Surface-to-DNA forensic audit (`F-01..F-22`, `1,353` C++ + `67` Python tests, 0 ASan/UBSan/LSan errors). Every run achieved **100.000% convergence**:
+
+### 1. Massive Circuit-Level Hypergraph Scaling (`p = 0.002`, `fast`, 8T)
+
+| Code (`[[n, k, d]]`) | DEM Size (`det` / `mech` / `obs`) | Shots | Wall Time | Throughput | Convergence | Logical Error Rate (95% Wilson CI) |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- |
+| **IBM Two-Gross `[[288, 12, 18]]`** | `10,368` / `276,480` / `12` | `2,000` | `123.73 s` | `16.2 shots/s` | `100.000%` | **0.050%** (`1/2,000`, `[0.009%, 0.283%]`) |
+| **Distance-20 `[[288, 4, 20]]`** | `11,520` / `257,184` / `4` | `500` | `32.34 s` | `15.5 shots/s` | `100.000%` | **0.200%** (`1/500`, `[0.035%, 1.124%]`) |
+| **High-Rate `[[300, 60, 14]]` (`k=60`)** | `10,080` / `289,380` / `60` | `200` | `28.51 s` | `7.0 shots/s` | `100.000%` | **14.50%** (`29/200`, `[10.29%, 20.05%]`) |
+| **IBM Gross `[[144, 12, 12]]`** | `6,912` / `99,648` / `12` | `500` | `12.12 s` | `41.3 shots/s` | `100.000%` | **2.60%** (`13/500`, `[1.53%, 4.40%]`) |
+
+### 2. Exponential Threshold Waterfall & `nuclear` Showcase (`72-12-6`, `det=432, mech=16,488`, 8T)
+
+| Physical Noise `p` | Preset | Shots | Throughput | Convergence | Logical Error Rate (95% Wilson CI) |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| `0.005` | `feed` | `1,000` | `26.6 shots/s` | `100.000%` | **5.00%** (`50/1,000`, `[3.81%, 6.53%]`) |
+| `0.004` | `feed` | `1,000` | `40.1 shots/s` | `100.000%` | **1.70%** (`17/1,000`, `[1.06%, 2.71%]`) |
+| `0.004` | `challenge` | `5,000` | `20.5 shots/s` | `100.000%` | **0.92%** (`46/5,000`, `[0.69%, 1.22%]`) |
+| `0.004` | `nuclear` | `1,000` | `11.4 shots/s` | `100.000%` | **0.90%** (`9/1,000`, `[0.47%, 1.70%]`) |
+| `0.003` | `feed` | `1,000` | `76.0 shots/s` | `100.000%` | **0.20%** (`2/1,000`, `[0.05%, 0.73%]`) |
+| `0.002` | `feed` | `1,000` | `128.6 shots/s` | `100.000%` | **0.00%** (`0/1,000`, `[0.00%, 0.38%]`) |
+
+### 3. Determinism, Zero-Leak Endurance & Red-Team Gates
+- **100,000-Shot Endurance (`72-12-6 @ p=0.004`, `fast`, 8T):** `100,000` consecutive shots decoded in `240.53 s` (**`415.8 shots/s`**) with **`VmRSS: 66.54 MB → 66.54 MB` (`+0.00 MB` leak)**.
+- **Bit-Exact SHA-256 Determinism (`1,000` shots):** `1T == 4T == 8T == chunk_size=17 == reversed` verified bit-for-bit across both `qldpc_fusion` (`sha256=7fbe0f56b2209780`) and `qldpc_fusion_feed` (`sha256=6bd0a303f169fb35`).
+- **Adversarial Input Fuzzer:** Cleanly handles `p=1e-400` subnormal underflow, inline `repeat { ... } <directive>`, duplicate `error(1.0)` XOR-cancellation, and `0`-shot batches; cleanly rejects negative CLI counts and `UINT64_MAX` detector ID overflows.
