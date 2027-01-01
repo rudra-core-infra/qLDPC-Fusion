@@ -6,7 +6,7 @@ date-released: 2026-12-27
 license: AGPL-3.0-only
 repository-code: "https://github.com/rudra-core-infra/qLDPC-Fusion"
 authors:
-  - family-names: Kumar
+  - family-names: Singh
     given-names: Roshan
     affiliation: rudra-core-infra
 keywords:
