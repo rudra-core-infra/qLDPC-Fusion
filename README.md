@@ -1,4 +1,4 @@
-# qLDPC-Fusion v7.1.1 — PanDEMonium-FEED + 4-Stage Hybrid Fusion qLDPC Decoder (Pure C++20)
+# qLDPC-Fusion v7.2.0 — PanDEMonium-FEED + 4-Stage Hybrid Fusion qLDPC Decoder (Pure C++20)
 
 [[https://github.com/rudra-core-infra/qLDPC-Fusion/actions/workflows/ci.yml/badge.svg]](https://github.com/rudra-core-infra/qLDPC-Fusion/actions/workflows/ci.yml)
 [[https://img.shields.io/pypi/v/qldpc-fusion.svg]](https://pypi.org/project/qldpc-fusion/)

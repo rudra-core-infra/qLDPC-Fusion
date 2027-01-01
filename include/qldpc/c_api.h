@@ -73,25 +73,25 @@ typedef struct qldpc_config {
     uint64_t seed;                   /* deterministic RNG seed */
 } qldpc_config_t;
 
-/* Return default v7.1.1 fast configuration (enable_feed=0, 0 B FEED overhead). */
+/* Return default v7.2.0 fast configuration (enable_feed=0, 0 B FEED overhead). */
 QLDPC_API qldpc_config_t qldpc_default_config(void);
 
-/* Return v7.1.1 feed preset (PanDEMonium-FEED: ens=2, race=4, sets=20, v=3, Flooding, OSD-CS=4, Beam-A*=16). */
+/* Return v7.2.0 feed preset (PanDEMonium-FEED: ens=2, race=4, sets=20, v=3, Flooding, OSD-CS=4, Beam-A*=16). */
 QLDPC_API qldpc_config_t qldpc_feed_config(void);
 
-/* Return v7.1.1 realtime preset (Flooding ens=2, race=5, conf-gate 2/4.0, coset LSE, feed_light_descent=1, A*=16). */
+/* Return v7.2.0 realtime preset (Flooding ens=2, race=5, conf-gate 2/4.0, coset LSE, feed_light_descent=1, A*=16). */
 QLDPC_API qldpc_config_t qldpc_realtime_config(void);
 
-/* Return v7.1.1 challenge preset (exact v5.0.0 challenge PanDEMonium + FEED Stages 2-4, v=5, OSD-CS=4, Beam-A*=16). */
+/* Return v7.2.0 challenge preset (exact v5.0.0 challenge PanDEMonium + FEED Stages 2-4, v=5, OSD-CS=4, Beam-A*=16). */
 QLDPC_API qldpc_config_t qldpc_challenge_config(void);
 
-/* Return v7.1.1 nuclear preset (exact v5.0.0 nuclear PanDEMonium + FEED Stages 2-4, v=7, OSD-CS=7, Beam-A*=32). */
+/* Return v7.2.0 nuclear preset (exact v5.0.0 nuclear PanDEMonium + FEED Stages 2-4, v=7, OSD-CS=7, Beam-A*=32). */
 QLDPC_API qldpc_config_t qldpc_nuclear_config(void);
 
-/* Return library version string ("7.1.1"). */
+/* Return library version string ("7.2.0"). */
 QLDPC_API const char* qldpc_version(void);
 
-/* Return active compile-time SIMD ISA string ("AVX-512F", "AVX2", or "Scalar"). */
+/* Return active SIMD ISA string ("AVX-512F", "AVX2+FMA", "NEON", or "Scalar"). */
 QLDPC_API const char* qldpc_simd_isa(void);
 
 /* Create decoder from Stim DEM text buffer. Pass cfg == NULL for defaults. */

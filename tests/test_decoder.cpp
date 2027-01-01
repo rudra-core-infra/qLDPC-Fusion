@@ -708,7 +708,7 @@ void test_b8_roundtrip_and_errors() {
 void test_c_api_and_batch_zero_alloc() {
     std::cout << "Running test_c_api_and_batch_zero_alloc...\n";
 
-    check(std::strcmp(qldpc_version(), "7.1.1") == 0, "qldpc_version() returns 7.1.1");
+    check(std::strcmp(qldpc_version(), "7.2.0") == 0, "qldpc_version() returns 7.2.0");
 
     // 1. Error handling across C ABI boundary (no exceptions escape)
     char err_buf[256] = {};
@@ -1021,7 +1021,7 @@ void test_dem_hardening_edge_cases() {
 }
 
 void test_mt_batch_determinism_and_zero_alloc() {
-    check(std::strcmp(qldpc_version(), "7.1.1") == 0, "qldpc_version() reports 7.1.1");
+    check(std::strcmp(qldpc_version(), "7.2.0") == 0, "qldpc_version() reports 7.2.0");
     check(qldpc_simd_isa() != nullptr && std::strlen(qldpc_simd_isa()) > 0, "qldpc_simd_isa() non-empty");
 
     const StimDEM dem = StimDEM::load_file("data/rotated_surface_d5_r5.dem");
@@ -1258,7 +1258,7 @@ void test_osd_cs_zero_alloc_and_weight() {
 void test_shot_order_independence_and_challenge_preset() {
     std::cout << "Running test_shot_order_independence_and_challenge_preset...\n";
 
-    // 1. Verify exact v7.1.1 qldpc_challenge_config() preset values (exact v5.0.0 PanDEMonium + FEED Stages 2-4).
+    // 1. Verify exact v7.1.0 qldpc_challenge_config() preset values (exact v5.0.0 PanDEMonium + FEED Stages 2-4).
     const qldpc_config_t cc = qldpc_challenge_config();
     check(cc.accuracy_mode == 1u, "challenge preset accuracy_mode == 1");
     check(cc.layered_schedule == 0u, "challenge preset layered_schedule == 0 (Flooding fix)");
@@ -1336,7 +1336,7 @@ void test_shot_order_independence_and_challenge_preset() {
 void test_v320_nuclear_preset_and_ensemble() {
     std::cout << "Running test_v320_nuclear_preset_and_ensemble...\n";
 
-    // 1. Verify exact v7.1.1 qldpc_nuclear_config() preset values (exact v5.0.0 PanDEMonium + FEED Stages 2-4).
+    // 1. Verify exact v7.1.0 qldpc_nuclear_config() preset values (exact v5.0.0 PanDEMonium + FEED Stages 2-4).
     const qldpc_config_t nc = qldpc_nuclear_config();
     check(nc.accuracy_mode == 1u, "nuclear preset accuracy_mode == 1");
     check(nc.layered_schedule == 0u, "nuclear preset layered_schedule == 0 (Flooding)");
@@ -2091,7 +2091,7 @@ void test_v500_racing_confidence_gate_and_beam_astar() {
 void test_v700_feed_simd() {
     std::cout << "Running test_v700_feed_simd...\n";
 
-    // 1. Verify exact v7.1.1 C ABI presets (fast, feed, realtime, challenge, nuclear).
+    // 1. Verify exact v7.1.0 C ABI presets (fast, feed, realtime, challenge, nuclear).
     const qldpc_config_t dc = qldpc_default_config();
     const qldpc_config_t fc = qldpc_feed_config();
     const qldpc_config_t rc = qldpc_realtime_config();
@@ -2106,17 +2106,17 @@ void test_v700_feed_simd() {
               fc.pre_iter == 20u && fc.num_sets == 20u && fc.set_max_iter == 25u && fc.stop_nconv == 3u &&
               fc.consensus_early_stop == 2u && fc.osd_cs_order == 4u &&
               fc.astar_beam_width == 16u && fc.astar_max_expansions == 128u,
-          "feed preset matches exact v7.1.1 PanDEMonium-FEED spec (ens=2, race=4, sets=20, v=3)");
+          "feed preset matches exact v7.1.0 PanDEMonium-FEED spec (ens=2, race=4, sets=20, v=3)");
     check(cc.enable_feed == 1u && cc.feed_votes == 5u && cc.layered_schedule == 0u &&
               cc.ensemble_size == 4u && cc.race_slice_legs == 5u &&
               cc.pre_iter == 40u && cc.num_sets == 60u && cc.set_max_iter == 40u && cc.stop_nconv == 10u &&
               cc.consensus_early_stop == 2u && cc.osd_cs_order == 4u && cc.astar_beam_width == 16u,
-          "challenge preset matches exact v7.1.1 spec (v5.0.0 PanDEMonium + FEED Stages 2-4, v=5)");
+          "challenge preset matches exact v7.1.0 spec (v5.0.0 PanDEMonium + FEED Stages 2-4, v=5)");
     check(nc.enable_feed == 1u && nc.feed_votes == 7u && nc.layered_schedule == 0u &&
               nc.ensemble_size == 8u && nc.race_slice_legs == 8u &&
               nc.pre_iter == 60u && nc.num_sets == 120u && nc.set_max_iter == 50u && nc.stop_nconv == 15u &&
               nc.consensus_early_stop == 3u && nc.osd_cs_order == 7u && nc.astar_beam_width == 32u,
-          "nuclear preset matches exact v7.1.1 spec (v5.0.0 PanDEMonium + FEED Stages 2-4, v=7)");
+          "nuclear preset matches exact v7.1.0 spec (v5.0.0 PanDEMonium + FEED Stages 2-4, v=7)");
 
     // 2. Verify fast mode allocates 0 bytes for all FEED plan and workspace buffers.
     const CSSCode bb72 = CSSCode::make_bb_72_12_6();
@@ -3314,6 +3314,301 @@ void test_f22_stage0_fp64_best_weight() {
           "F-22: Stage-0 best_weight preserves full FP64 precision (not truncated through float)");
 }
 
+void test_v720_prior_tilt_and_active_prune() {
+    std::cout << "Running test_v720_prior_tilt_and_active_prune...\n";
+
+    // RAII guard so env toggles are always restored cleanly even on failure.
+    struct EnvRestore {
+        const char* name;
+        EnvRestore(const char* n, const char* v) : name(n) {
+            if (v) setenv(name, v, 1);
+            else unsetenv(name);
+        }
+        ~EnvRestore() { unsetenv(name); }
+    };
+
+    // 1. PriorTilt (arXiv:2611.13373): zero alloc, exact syndrome, and env toggle.
+    //    Use BB72 X-check graph with Flooding schedule and short max_iter so BP
+    //    oscillates on a trapping-set weight-5 error and reaches the final-8-iter tilt window.
+    {
+        const CSSCode bb72 = CSSCode::make_bb_72_12_6();
+        const TannerGraph& tg = bb72.hx;
+        const std::size_t n = tg.num_vars();
+        const std::size_t m = tg.num_checks();
+
+        std::vector<Scalar> priors(n, RelayBPDecoder::prob_to_llr(0.03));
+        // Weight-5 error on symmetric BB72 columns induces oscillation on short Flooding BP.
+        std::vector<Bit> err(n, Bit{0});
+        for (std::size_t v : {0u, 1u, 6u, 7u, 12u}) {
+            err[v] = Bit{1};
+        }
+        std::vector<Bit> syn(m, Bit{0});
+        tg.compute_syndrome(err, syn);
+        std::vector<Bit> corr_on(n, Bit{0});
+        std::vector<Bit> corr_off(n, Bit{0});
+
+        DecoderConfig cfg{};
+        cfg.stage0.enabled      = true;
+        cfg.stage1.schedule     = BPSchedule::Flooding;
+        cfg.stage1.max_iter     = 12u;
+        cfg.stage1.stall_limit  = 0u;
+        cfg.relay.enabled       = true;
+        cfg.relay.schedule      = BPSchedule::Flooding;
+        cfg.relay.num_sets      = 40u;
+        cfg.relay.set_max_iter  = 25u;
+        cfg.relay.seed          = 0x26111337ULL;
+        cfg.stage3.enabled      = true;
+        cfg.stage3.enable_cluster_osd = true;
+
+        // Small code must NOT allocate active-syndrome pruning buffers (0 bytes for n < 32768).
+        unsetenv("QLDPC_DISABLE_PRIORTILT");
+        unsetenv("QLDPC_DISABLE_ACTIVE_PRUNE");
+        RelayBPDecoder dec_on(tg, cfg);
+        check(dec_on.workspace().active_var_stamp.empty() &&
+              dec_on.workspace().active_check_stamp.empty() &&
+              dec_on.workspace().active_post.empty(),
+              "v7.2.0 Phase B: active-prune workspace allocates 0 bytes when num_vars < 32768");
+        check(dec_on.workspace().tilt_flips.size() == n &&
+              dec_on.workspace().tilt_prev_hard.size() == n,
+              "v7.2.0 Phase B: PriorTilt flip counters pre-allocated cleanly");
+
+        // Warmup then strict zero-alloc decode check (PriorTilt ON).
+        (void)dec_on.decode(syn, priors, corr_on);
+        g_alloc_count.store(0, std::memory_order_relaxed);
+        g_track_allocs.store(true, std::memory_order_relaxed);
+        const DecodeResult r_on = dec_on.decode(syn, priors, corr_on);
+        g_track_allocs.store(false, std::memory_order_relaxed);
+        check(g_alloc_count.load() == 0u, "v7.2.0 Phase B: PriorTilt ON path performs zero heap allocations");
+        check(!r_on.converged || tg.satisfies_syndrome(corr_on, syn),
+              "v7.2.0 Phase B: PriorTilt ON returns strictly syndrome-valid solution");
+
+        // Check PriorTilt OFF toggle (QLDPC_DISABLE_PRIORTILT=1).
+        {
+            EnvRestore guard("QLDPC_DISABLE_PRIORTILT", "1");
+            RelayBPDecoder dec_off(tg, cfg);
+            g_alloc_count.store(0, std::memory_order_relaxed);
+            g_track_allocs.store(true, std::memory_order_relaxed);
+            const DecodeResult r_off = dec_off.decode(syn, priors, corr_off);
+            g_track_allocs.store(false, std::memory_order_relaxed);
+            check(g_alloc_count.load() == 0u, "v7.2.0 Phase B: PriorTilt OFF path performs zero heap allocations");
+            check(!r_off.converged || tg.satisfies_syndrome(corr_off, syn),
+                  "v7.2.0 Phase B: PriorTilt OFF returns strictly syndrome-valid solution");
+        }
+
+        // Verify original priors untouched and repeated decodes are bit-exact deterministic.
+        std::vector<Bit> corr_on2(n, Bit{0});
+        dec_on.reseed(cfg.relay.seed);
+        (void)dec_on.decode(syn, priors, corr_on2);
+        check(corr_on == corr_on2, "v7.2.0 Phase B: PriorTilt decode is bit-exact repeatable");
+
+        // Also verify Flooding Stage-1 non-convergence across many BB72 weight-3..6 errors with zero allocs.
+        Xoshiro256StarStar test_rng(0xBADC0FFE20261113ULL);
+        bool all_syn_ok = true;
+        std::size_t tilt_conv = 0u;
+        g_alloc_count.store(0, std::memory_order_relaxed);
+        g_track_allocs.store(true, std::memory_order_relaxed);
+        for (int s = 0; s < 32; ++s) {
+            std::fill(err.begin(), err.end(), Bit{0});
+            const int wt = 3 + (s % 4);
+            for (int k = 0; k < wt; ++k) {
+                err[static_cast<std::size_t>(test_rng.next_u64() % n)] = Bit{1};
+            }
+            tg.compute_syndrome(err, syn);
+            const DecodeResult rs = dec_on.decode(syn, priors, corr_on);
+            if (rs.converged) {
+                ++tilt_conv;
+                if (!tg.satisfies_syndrome(corr_on, syn)) {
+                    all_syn_ok = false;
+                }
+            }
+        }
+        g_track_allocs.store(false, std::memory_order_relaxed);
+        check(g_alloc_count.load() == 0u, "v7.2.0 Phase B: 32 BB72 shots with PriorTilt perform zero heap allocs");
+        check(all_syn_ok && tilt_conv == 32u,
+              "v7.2.0 Phase B: all 32 BB72 PriorTilt shots satisfy exact H * e == s");
+    }
+
+    // 2. Active-Syndrome 2-Hop Subgraph Pruning (num_vars >= 32768):
+    //    Build a sparse 32768-variable, 16384-check Tanner graph composed of 1024 disjoint
+    //    sparse blocks of (32 vars, 16 checks) with weight-3/4 checks.
+    {
+        constexpr std::size_t kBlocks = 1024u;
+        constexpr std::size_t kBlockVars = 32u;
+        constexpr std::size_t kBlockChecks = 16u;
+        constexpr std::size_t kVars = kBlocks * kBlockVars;     // 32768 (exact threshold)
+        constexpr std::size_t kChecks = kBlocks * kBlockChecks; // 16384
+
+        std::vector<std::pair<Index, Index>> edges;
+        edges.reserve(kChecks * 3u);
+        for (std::size_t b = 0u; b < kBlocks; ++b) {
+            const Index cb = static_cast<Index>(b * kBlockChecks);
+            const Index vb = static_cast<Index>(b * kBlockVars);
+            // Local repetition/cycle ring: each check touches 2 or 3 local vars cleanly.
+            for (Index c = 0u; c < static_cast<Index>(kBlockChecks); ++c) {
+                edges.emplace_back(cb + c, vb + c);
+                edges.emplace_back(cb + c, vb + ((c + 1u) % static_cast<Index>(kBlockChecks)));
+                edges.emplace_back(cb + c, vb + static_cast<Index>(kBlockChecks) + c);
+            }
+        }
+        const TannerGraph big_tg = TannerGraph::from_edges(kChecks, kVars, edges);
+        std::vector<Scalar> big_priors(kVars, RelayBPDecoder::prob_to_llr(0.01));
+        std::vector<Bit> err(kVars, Bit{0});
+        std::vector<Bit> syn(kChecks, Bit{0});
+        std::vector<Bit> corr_on(kVars, Bit{0});
+        std::vector<Bit> corr_off(kVars, Bit{0});
+
+        // Sparse weight-3 error across disjoint blocks (bypasses Stage-0 weight-1 lookup).
+        err[16u] = Bit{1};
+        err[32u * 100u + 20u] = Bit{1};
+        err[32u * 512u + 25u] = Bit{1};
+        big_tg.compute_syndrome(err, syn);
+
+        DecoderConfig fast_cfg{};
+        fast_cfg.stage0.enabled     = true;
+        fast_cfg.stage1.schedule    = BPSchedule::Layered;
+        fast_cfg.stage1.max_iter    = 40u;
+        fast_cfg.relay.enabled      = true;
+        fast_cfg.relay.num_sets     = 8u;
+        fast_cfg.relay.set_max_iter = 20u;
+        fast_cfg.relay.seed         = 0x720B1234ULL;
+
+        unsetenv("QLDPC_DISABLE_ACTIVE_PRUNE");
+        unsetenv("QLDPC_DISABLE_PRIORTILT");
+        RelayBPDecoder big_on(big_tg, fast_cfg);
+        check(big_on.workspace().active_var_stamp.size() == kVars &&
+              big_on.workspace().active_check_stamp.size() == kChecks &&
+              big_on.workspace().active_post.size() == kVars,
+              "v7.2.0 Phase B: active-prune buffers allocated when num_vars >= 32768");
+
+        // Warmup then verify zero heap allocs & exact full-graph syndrome.
+        (void)big_on.decode(syn, big_priors, corr_on);
+        g_alloc_count.store(0, std::memory_order_relaxed);
+        g_track_allocs.store(true, std::memory_order_relaxed);
+        const DecodeResult br_on = big_on.decode(syn, big_priors, corr_on);
+        g_track_allocs.store(false, std::memory_order_relaxed);
+        check(g_alloc_count.load() == 0u,
+              "v7.2.0 Phase B: Active-Syndrome pruning hit performs zero heap allocations");
+        check(br_on.converged && br_on.stage == DecodeStage::Stage1 && br_on.stage1_iters <= 12u,
+              "v7.2.0 Phase B: Active-Syndrome pruning converges within <=12 local iterations");
+        check(big_tg.satisfies_syndrome(corr_on, syn),
+              "v7.2.0 Phase B: Active-Syndrome pruning satisfies exact full-graph H * e == s");
+
+        // Toggle OFF (QLDPC_DISABLE_ACTIVE_PRUNE=1) must also succeed with zero allocs.
+        {
+            EnvRestore guard("QLDPC_DISABLE_ACTIVE_PRUNE", "1");
+            RelayBPDecoder big_off(big_tg, fast_cfg);
+            g_alloc_count.store(0, std::memory_order_relaxed);
+            g_track_allocs.store(true, std::memory_order_relaxed);
+            const DecodeResult br_off = big_off.decode(syn, big_priors, corr_off);
+            g_track_allocs.store(false, std::memory_order_relaxed);
+            check(g_alloc_count.load() == 0u,
+                  "v7.2.0 Phase B: QLDPC_DISABLE_ACTIVE_PRUNE=1 performs zero heap allocations");
+            check(br_off.converged && big_tg.satisfies_syndrome(corr_off, syn),
+                  "v7.2.0 Phase B: QLDPC_DISABLE_ACTIVE_PRUNE=1 satisfies full-graph H * e == s");
+        }
+
+        // Negative prior outside active region: verify soundness (never emit invalid syndrome).
+        std::vector<Scalar> neg_priors = big_priors;
+        neg_priors[32u * 900u + 16u] = -2.0; // inactive region, negative prior
+        std::vector<Bit> corr_neg(kVars, Bit{0});
+        g_alloc_count.store(0, std::memory_order_relaxed);
+        g_track_allocs.store(true, std::memory_order_relaxed);
+        const DecodeResult br_neg = big_on.decode(syn, neg_priors, corr_neg);
+        g_track_allocs.store(false, std::memory_order_relaxed);
+        check(g_alloc_count.load() == 0u,
+              "v7.2.0 Phase B: active-prune with inactive negative prior performs zero allocs");
+        check(!br_neg.converged || big_tg.satisfies_syndrome(corr_neg, syn),
+              "v7.2.0 Phase B: active-prune with inactive negative prior preserves exact H * e == s");
+
+        // Dense syndrome (touches >= half of variables) must cleanly fall back with zero allocs.
+        std::vector<Bit> dense_syn(kChecks, Bit{1});
+        std::vector<Bit> corr_dense(kVars, Bit{0});
+        g_alloc_count.store(0, std::memory_order_relaxed);
+        g_track_allocs.store(true, std::memory_order_relaxed);
+        const DecodeResult br_dense = big_on.decode(dense_syn, big_priors, corr_dense);
+        g_track_allocs.store(false, std::memory_order_relaxed);
+        check(g_alloc_count.load() == 0u,
+              "v7.2.0 Phase B: dense syndrome fallback performs zero heap allocations");
+        check(!br_dense.converged || big_tg.satisfies_syndrome(corr_dense, dense_syn),
+              "v7.2.0 Phase B: dense syndrome fallback satisfies full-graph H * e == s");
+    }
+
+    // 3. Bit-exact determinism (1T == 4T == 8T == reversed == chunked) with Phase B enabled
+    //    across FEED & Challenge presets on rotated_surface_d5_r5.dem.
+    {
+        unsetenv("QLDPC_DISABLE_PRIORTILT");
+        unsetenv("QLDPC_DISABLE_ACTIVE_PRUNE");
+        const StimDEM dem = StimDEM::load_file("data/rotated_surface_d5_r5.dem");
+        constexpr std::size_t kShots = 64u;
+        B8Table dets_b8, obs_gt;
+        B8Table::sample_dem_to_b8(dem, kShots, 0x720BFEED55AA1234ULL, dets_b8, obs_gt);
+
+        const std::size_t d_stride = dets_b8.bytes_per_shot;
+        const std::size_t o_stride = std::max<std::size_t>(1u, (dem.num_observables + 7u) / 8u);
+
+        std::vector<std::uint8_t> dets_rev(dets_b8.data.size(), 0u);
+        for (std::size_t s = 0u; s < kShots; ++s) {
+            std::copy_n(dets_b8.data.data() + (kShots - 1u - s) * d_stride,
+                        d_stride,
+                        dets_rev.data() + s * d_stride);
+        }
+
+        for (int preset_id = 0; preset_id < 2; ++preset_id) {
+            qldpc_config_t cfg = (preset_id == 0) ? qldpc_feed_config() : qldpc_challenge_config();
+            const char* label = (preset_id == 0) ? "feed" : "challenge";
+            char err_buf[256] = {};
+            qldpc_decoder_t* dec = qldpc_create_from_dem_file("data/rotated_surface_d5_r5.dem", &cfg, err_buf, sizeof(err_buf));
+            check(dec != nullptr, "v7.2.0 Phase B: C API decoder created");
+            if (!dec) continue;
+
+            std::vector<std::uint8_t> obs_1t(kShots * o_stride, 0u);
+            std::vector<std::uint8_t> obs_4t(kShots * o_stride, 0u);
+            std::vector<std::uint8_t> obs_8t(kShots * o_stride, 0u);
+            std::vector<std::uint8_t> obs_rev(kShots * o_stride, 0u);
+            std::vector<std::uint8_t> obs_chk(kShots * o_stride, 0u);
+            size_t c1 = 0, c4 = 0, c8 = 0, cr = 0, cc = 0;
+
+            check(qldpc_decode_batch_mt(dec, kShots, dets_b8.data.data(), obs_1t.data(), &c1, 1) == 0,
+                  "v7.2.0 Phase B: 1T batch decode ok");
+            check(qldpc_decode_batch_mt(dec, kShots, dets_b8.data.data(), obs_4t.data(), &c4, 4) == 0,
+                  "v7.2.0 Phase B: 4T batch decode ok");
+            check(qldpc_decode_batch_mt(dec, kShots, dets_b8.data.data(), obs_8t.data(), &c8, 8) == 0,
+                  "v7.2.0 Phase B: 8T batch decode ok");
+            check(qldpc_decode_batch_mt(dec, kShots, dets_rev.data(), obs_rev.data(), &cr, 4) == 0,
+                  "v7.2.0 Phase B: reversed batch decode ok");
+
+            // Chunked (chunk_size = 11) matching Sinter chunking behavior.
+            for (std::size_t off = 0u; off < kShots; off += 11u) {
+                const std::size_t len = std::min<std::size_t>(11u, kShots - off);
+                size_t cl = 0;
+                check(qldpc_decode_batch_mt(dec,
+                                            len,
+                                            dets_b8.data.data() + off * d_stride,
+                                            obs_chk.data() + off * o_stride,
+                                            &cl,
+                                            2) == 0,
+                      "v7.2.0 Phase B: chunked batch decode ok");
+                cc += cl;
+            }
+
+            std::vector<std::uint8_t> obs_unrev(kShots * o_stride, 0u);
+            for (std::size_t s = 0u; s < kShots; ++s) {
+                std::copy_n(obs_rev.data() + (kShots - 1u - s) * o_stride,
+                            o_stride,
+                            obs_unrev.data() + s * o_stride);
+            }
+
+            const std::string tag(label);
+            check(c1 == kShots && c4 == kShots && c8 == kShots && cr == kShots && cc == kShots,
+                  ("v7.2.0 Phase B (" + tag + "): 100% convergence across 1T/4T/8T/rev/chunked").c_str());
+            check(obs_1t == obs_4t && obs_1t == obs_8t && obs_1t == obs_unrev && obs_1t == obs_chk,
+                  ("v7.2.0 Phase B (" + tag + "): bit-exact 1T == 4T == 8T == reversed == chunked").c_str());
+
+            qldpc_destroy(dec);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -3356,6 +3651,7 @@ int main() {
     test_f18_dem_subnormal_and_xor_cancel();
     test_f20_b8_nonzero_bytes_for_zero_bits_rejected();
     test_f22_stage0_fp64_best_weight();
+    test_v720_prior_tilt_and_active_prune();
 
     std::cout << "\nUnit tests complete: " << g_passed << " passed, " << g_failed << " failed.\n";
     return (g_failed == 0) ? 0 : 1;

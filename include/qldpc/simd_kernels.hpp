@@ -8,28 +8,110 @@
 #include <cstdint>
 #include <limits>
 
+#if !defined(QLDPC_RUNTIME_DISPATCH)
 #if defined(__AVX512F__) || defined(__AVX2__)
 #include <immintrin.h>
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#endif
 #endif
 
 namespace qldpc::simd {
 
-// Human-readable label of the active compile-time SIMD dispatch tier.
-inline constexpr const char* isa_name() noexcept {
-#if defined(__AVX512F__)
-    return "AVX-512F";
-#elif defined(__AVX2__)
-    return "AVX2";
-#else
-    return "Scalar";
-#endif
+#if defined(QLDPC_RUNTIME_DISPATCH)
+
+struct DispatchTable {
+    const char* isa_name;
+    void (*gf2_xor_words)(std::uint64_t* __restrict, const std::uint64_t* __restrict, std::size_t) noexcept;
+    void (*clamp_f32)(float* __restrict, const float* __restrict, std::size_t, float) noexcept;
+    void (*blend_prior_f32)(float* __restrict, const float* __restrict, const float* __restrict, const float* __restrict, std::size_t, float) noexcept;
+    void (*min12_sign_f32)(const float* __restrict, std::size_t, float, int&, float&, float&, std::size_t&) noexcept;
+    void (*c2v_write_f32)(float* __restrict, const float* __restrict, std::size_t, int, float, float, std::size_t) noexcept;
+};
+
+const DispatchTable& get_dispatch() noexcept;
+
+// Human-readable label of the active runtime-dispatched SIMD tier.
+const char* active_isa_name() noexcept;
+
+inline const char* isa_name() noexcept {
+    return active_isa_name();
 }
 
 // 64-bit word-packed bit-parallel GF(2) row XOR: dst[0..n_words) ^= src[0..n_words).
 inline void gf2_xor_words(std::uint64_t* __restrict dst,
                           const std::uint64_t* __restrict src,
                           std::size_t n_words) noexcept {
-    std::size_t w = 0;
+    get_dispatch().gf2_xor_words(dst, src, n_words);
+}
+
+// Portable float32 clamp: dst[i] = clamp(src[i], -limit, +limit).
+inline void clamp_f32(float* __restrict dst,
+                      const float* __restrict src,
+                      std::size_t count,
+                      float limit) noexcept {
+    get_dispatch().clamp_f32(dst, src, count, limit);
+}
+
+// Fused Stage-2 Relay memory blend:
+//   eff_out[i] = clamp((1 - gamma[i]) * prior[i] + gamma[i] * prev_post[i], -clip, +clip)
+inline void blend_prior_f32(float* __restrict eff_out,
+                            const float* __restrict prior,
+                            const float* __restrict prev_post,
+                            const float* __restrict gamma,
+                            std::size_t count,
+                            float clip) noexcept {
+    get_dispatch().blend_prior_f32(eff_out, prior, prev_post, gamma, count, clip);
+}
+
+// Compute min1, min2, argmin (min1_off), and sign parity product across a contiguous float32 array.
+inline void min12_sign_f32(const float* __restrict q,
+                           std::size_t deg,
+                           float clip,
+                           int& prod_sign_io,
+                           float& min1_out,
+                           float& min2_out,
+                           std::size_t& min1_off_out) noexcept {
+    get_dispatch().min12_sign_f32(q, deg, clip, prod_sign_io, min1_out, min2_out, min1_off_out);
+}
+
+// Vectorized Flooding check-to-variable write pass.
+inline void c2v_write_f32(float* __restrict r,
+                          const float* __restrict q,
+                          std::size_t deg,
+                          int prod_sign,
+                          float scaled_min1,
+                          float scaled_min2,
+                          std::size_t min1_off) noexcept {
+    get_dispatch().c2v_write_f32(r, q, deg, prod_sign, scaled_min1, scaled_min2, min1_off);
+}
+
+#else // !defined(QLDPC_RUNTIME_DISPATCH)
+
+// Human-readable label of the active compile-time SIMD tier.
+inline constexpr const char* active_isa_name() noexcept {
+#if defined(__AVX512F__)
+    return "AVX-512F";
+#elif defined(__AVX2__) && defined(__FMA__)
+    return "AVX2+FMA";
+#elif defined(__AVX2__)
+    return "AVX2";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    return "NEON";
+#else
+    return "Scalar";
+#endif
+}
+
+inline constexpr const char* isa_name() noexcept {
+    return active_isa_name();
+}
+
+// 64-bit word-packed bit-parallel GF(2) row XOR: dst[0..n_words) ^= src[0..n_words).
+inline void gf2_xor_words(std::uint64_t* __restrict dst,
+                          const std::uint64_t* __restrict src,
+                          std::size_t n_words) noexcept {
+    std::size_t w = 0u;
 #if defined(__AVX512F__)
     for (; w + 8u <= n_words; w += 8u) {
         const __m512i a = _mm512_loadu_si512(reinterpret_cast<const void*>(dst + w));
@@ -42,24 +124,16 @@ inline void gf2_xor_words(std::uint64_t* __restrict dst,
         const __m256i b = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + w));
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + w), _mm256_xor_si256(a, b));
     }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    for (; w + 2u <= n_words; w += 2u) {
+        const uint64x2_t a = vld1q_u64(reinterpret_cast<const std::uint64_t*>(dst + w));
+        const uint64x2_t b = vld1q_u64(reinterpret_cast<const std::uint64_t*>(src + w));
+        vst1q_u64(reinterpret_cast<std::uint64_t*>(dst + w), veorq_u64(a, b));
+    }
 #endif
     for (; w < n_words; ++w) {
         dst[w] ^= src[w];
     }
-}
-
-// 64-bit word-packed bit-parallel GF(2) inner product (mod 2).
-inline Bit gf2_dot_words(const std::uint64_t* __restrict a,
-                         const std::uint64_t* __restrict b,
-                         std::size_t n_words) noexcept {
-    unsigned int parity = 0u;
-    for (std::size_t w = 0; w < n_words; ++w) {
-        const std::uint64_t prod = a[w] & b[w];
-        if (prod) {
-            parity ^= static_cast<unsigned int>(std::popcount(prod));
-        }
-    }
-    return static_cast<Bit>(parity & 1u);
 }
 
 // Portable float32 clamp: dst[i] = clamp(src[i], -limit, +limit).
@@ -68,7 +142,7 @@ inline void clamp_f32(float* __restrict dst,
                       const float* __restrict src,
                       std::size_t count,
                       float limit) noexcept {
-    std::size_t i = 0;
+    std::size_t i = 0u;
 #if defined(__AVX512F__)
     const __m512 hi = _mm512_set1_ps(limit);
     const __m512 lo = _mm512_set1_ps(-limit);
@@ -92,6 +166,14 @@ inline void clamp_f32(float* __restrict dst,
         v = _mm256_min_ps(_mm256_max_ps(v, lo), hi);
         _mm256_storeu_ps(dst + i, v);
     }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    const float32x4_t hi = vdupq_n_f32(limit);
+    const float32x4_t lo = vdupq_n_f32(-limit);
+    for (; i + 4u <= count; i += 4u) {
+        float32x4_t v = vld1q_f32(src + i);
+        v = vminq_f32(vmaxq_f32(v, lo), hi);
+        vst1q_f32(dst + i, v);
+    }
 #endif
     for (; i < count; ++i) {
         const float x = src[i];
@@ -107,7 +189,7 @@ inline void blend_prior_f32(float* __restrict eff_out,
                             const float* __restrict gamma,
                             std::size_t count,
                             float clip) noexcept {
-    std::size_t i = 0;
+    std::size_t i = 0u;
 #if defined(__AVX512F__)
     const __m512 one = _mm512_set1_ps(1.0f);
     const __m512 hi  = _mm512_set1_ps(clip);
@@ -141,6 +223,19 @@ inline void blend_prior_f32(float* __restrict eff_out,
         res = _mm256_min_ps(_mm256_max_ps(res, lo), hi);
         _mm256_storeu_ps(eff_out + i, res);
     }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    const float32x4_t hi  = vdupq_n_f32(clip);
+    const float32x4_t lo  = vdupq_n_f32(-clip);
+    for (; i + 4u <= count; i += 4u) {
+        const float32x4_t g   = vld1q_f32(gamma + i);
+        const float32x4_t p   = vld1q_f32(prior + i);
+        const float32x4_t pp  = vld1q_f32(prev_post + i);
+        const float32x4_t om  = vsubq_f32(one, g);
+        float32x4_t res = vfmaq_f32(vmulq_f32(om, p), g, pp);
+        res = vminq_f32(vmaxq_f32(res, lo), hi);
+        vst1q_f32(eff_out + i, res);
+    }
 #endif
     for (; i < count; ++i) {
         const float g = gamma[i];
@@ -150,7 +245,7 @@ inline void blend_prior_f32(float* __restrict eff_out,
 }
 
 // Compute min1, min2, argmin (min1_off), and sign parity product across a contiguous float32 array.
-// Register-only 16-lane AVX-512F / 8-lane AVX2 fast paths (zero stack spill), exact parity & ties.
+// Register-only 16-lane AVX-512F / 8-lane AVX2 / 4-lane ARM64 NEON fast paths, exact parity & ties.
 inline void min12_sign_f32(const float* __restrict q,
                            std::size_t deg,
                            float clip,
@@ -166,10 +261,10 @@ inline void min12_sign_f32(const float* __restrict q,
     std::size_t d = 0u;
 #if defined(__AVX512F__)
     if (deg >= 16u) {
-        const __m512 abs_mask = _mm512_castsi512_ps(_mm512_set1_epi32(0x7FFFFFFF));
-        const __m512 zero     = _mm512_setzero_ps();
-        const __m512 vclip    = _mm512_set1_ps(clip);
-        __mmask16 neg_parity  = 0;
+        const __m512i abs_mask = _mm512_set1_epi32(0x7FFFFFFF);
+        const __m512 zero      = _mm512_setzero_ps();
+        const __m512 vclip     = _mm512_set1_ps(clip);
+        __mmask16 neg_parity   = 0;
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
@@ -177,7 +272,7 @@ inline void min12_sign_f32(const float* __restrict q,
         for (; d + 16u <= deg; d += 16u) {
             const __m512 v  = _mm512_loadu_ps(q + d);
             neg_parity     ^= _mm512_cmp_ps_mask(v, zero, _CMP_LT_OQ);
-            const __m512 av = _mm512_and_ps(v, abs_mask);
+            const __m512 av = _mm512_castsi512_ps(_mm512_and_si512(_mm512_castps_si512(v), abs_mask));
             const float bmin1 = _mm512_reduce_min_ps(av);
             if (bmin1 < min2) {
                 const __mmask16 eq_m = _mm512_cmp_ps_mask(av, _mm512_set1_ps(bmin1), _CMP_EQ_OQ);
@@ -246,6 +341,44 @@ inline void min12_sign_f32(const float* __restrict q,
             sign = -sign;
         }
     }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    if (deg >= 4u) {
+        const float32x4_t zero  = vdupq_n_f32(0.0f);
+        const float32x4_t vclip = vdupq_n_f32(clip);
+        const uint32x4_t lane_ids = {0u, 1u, 2u, 3u};
+        uint32x4_t neg_parity = vdupq_n_u32(0u);
+        for (; d + 4u <= deg; d += 4u) {
+            const float32x4_t v  = vld1q_f32(q + d);
+            neg_parity           = veorq_u32(neg_parity, vcltq_f32(v, zero));
+            const float32x4_t av = vabsq_f32(v);
+            const float bmin1    = vminvq_f32(av);
+            if (bmin1 < min2) {
+                const uint32x4_t eq_m = vceqq_f32(av, vdupq_n_f32(bmin1));
+                const unsigned int lane = vgetq_lane_u32(eq_m, 0) ? 0u
+                                        : (vgetq_lane_u32(eq_m, 1) ? 1u
+                                        : (vgetq_lane_u32(eq_m, 2) ? 2u : 3u));
+                const uint32x4_t drop_m = vceqq_u32(lane_ids, vdupq_n_u32(lane));
+                const float32x4_t av_no1 = vbslq_f32(drop_m, vclip, av);
+                const float bmin2 = vminvq_f32(av_no1);
+
+                if (bmin1 < min1) {
+                    const float prev_min1 = min1;
+                    min1     = bmin1;
+                    min1_off = d + lane;
+                    min2     = (bmin2 < prev_min1) ? bmin2 : prev_min1;
+                } else {
+                    min2 = bmin1;
+                }
+            }
+        }
+        const std::uint32_t parity = vgetq_lane_u32(neg_parity, 0) ^
+                                     vgetq_lane_u32(neg_parity, 1) ^
+                                     vgetq_lane_u32(neg_parity, 2) ^
+                                     vgetq_lane_u32(neg_parity, 3);
+        if (parity & 1u) {
+            sign = -sign;
+        }
+    }
 #endif
     for (; d < deg; ++d) {
         const float qv = q[d];
@@ -265,7 +398,7 @@ inline void min12_sign_f32(const float* __restrict q,
     min1_off_out = min1_off;
 }
 
-// Vectorized 16-lane AVX-512F / 8-lane AVX2 Flooding check-to-variable write pass:
+// Vectorized 16-lane AVX-512F / 8-lane AVX2 / 4-lane ARM64 NEON Flooding C2V write pass:
 //   sign_e = (q[d] < 0.0f) ? -prod_sign : prod_sign
 //   mag    = (d == min1_off) ? scaled_min2 : scaled_min1
 //   r[d]   = (sign_e < 0) ? -mag : mag
@@ -280,9 +413,9 @@ inline void c2v_write_f32(float* __restrict r,
     const float base_val = (prod_sign < 0) ? -scaled_min1 : scaled_min1;
 #if defined(__AVX512F__)
     if (deg >= 16u) {
-        const __m512 zero      = _mm512_setzero_ps();
-        const __m512 vbase     = _mm512_set1_ps(base_val);
-        const __m512 sign_bit  = _mm512_castsi512_ps(_mm512_set1_epi32(static_cast<int>(0x80000000u)));
+        const __m512 zero       = _mm512_setzero_ps();
+        const __m512i vbase_i   = _mm512_castps_si512(_mm512_set1_ps(base_val));
+        const __m512i sign_bit  = _mm512_set1_epi32(static_cast<int>(0x80000000u));
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
@@ -290,7 +423,7 @@ inline void c2v_write_f32(float* __restrict r,
         for (; d + 16u <= deg; d += 16u) {
             const __m512 qv = _mm512_loadu_ps(q + d);
             const __mmask16 neg_m = _mm512_cmp_ps_mask(qv, zero, _CMP_LT_OQ);
-            const __m512 rv = _mm512_mask_xor_ps(vbase, neg_m, vbase, sign_bit);
+            const __m512 rv = _mm512_castsi512_ps(_mm512_mask_xor_epi32(vbase_i, neg_m, vbase_i, sign_bit));
             _mm512_storeu_ps(r + d, rv);
         }
 #if defined(__GNUC__) && !defined(__clang__)
@@ -309,6 +442,18 @@ inline void c2v_write_f32(float* __restrict r,
             _mm256_storeu_ps(r + d, rv);
         }
     }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    if (deg >= 4u) {
+        const float32x4_t zero     = vdupq_n_f32(0.0f);
+        const float32x4_t vbase    = vdupq_n_f32(base_val);
+        const uint32x4_t  sign_bit = vdupq_n_u32(0x80000000u);
+        for (; d + 4u <= deg; d += 4u) {
+            const float32x4_t qv    = vld1q_f32(q + d);
+            const uint32x4_t  neg_m = vcltq_f32(qv, zero);
+            const uint32x4_t  rv_u  = veorq_u32(vreinterpretq_u32_f32(vbase), vandq_u32(neg_m, sign_bit));
+            vst1q_f32(r + d, vreinterpretq_f32_u32(rv_u));
+        }
+    }
 #endif
     for (; d < deg; ++d) {
         r[d] = (q[d] < 0.0f) ? -base_val : base_val;
@@ -317,6 +462,22 @@ inline void c2v_write_f32(float* __restrict r,
         const int sign_m = (q[min1_off] < 0.0f) ? -prod_sign : prod_sign;
         r[min1_off] = (sign_m < 0) ? -scaled_min2 : scaled_min2;
     }
+}
+
+#endif // defined(QLDPC_RUNTIME_DISPATCH)
+
+// 64-bit word-packed bit-parallel GF(2) inner product (mod 2).
+inline Bit gf2_dot_words(const std::uint64_t* __restrict a,
+                         const std::uint64_t* __restrict b,
+                         std::size_t n_words) noexcept {
+    unsigned int parity = 0u;
+    for (std::size_t w = 0u; w < n_words; ++w) {
+        const std::uint64_t prod = a[w] & b[w];
+        if (prod) {
+            parity ^= static_cast<unsigned int>(std::popcount(prod));
+        }
+    }
+    return static_cast<Bit>(parity & 1u);
 }
 
 // Numerically stable exact FP64 log(exp(a) + exp(b)) handling -inf safely.

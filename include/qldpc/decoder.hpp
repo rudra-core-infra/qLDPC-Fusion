@@ -220,6 +220,30 @@ struct DecodeWorkspace {
     // v7.0.0: Zero-allocation FEED-SIMD workspace (0 bytes on fast path).
     FeedWorkspace                 feed_ws{};
 
+    // v7.2.0 Phase B: PriorTilt (arXiv:2611.13373) oscillating-node flip counters
+    // (pre-allocated once; zero hot-loop heap allocation).
+    static constexpr std::uint32_t kPriorTiltWindow  = 8u;
+    static constexpr std::uint32_t kPriorTiltMaxIters = 6u;
+    static constexpr std::uint32_t kPriorTiltMaxK    = 16u;
+    AlignedVector<std::uint8_t>   tilt_flips;
+    AlignedVector<Bit>            tilt_prev_hard;
+
+    // v7.2.0 Phase B: Active-Syndrome 2-hop subgraph pruning workspace
+    // (allocated ONLY when num_vars >= kActivePruneMinVars; 0 bytes on smaller codes).
+    static constexpr std::size_t   kActivePruneMinVars  = 32768u;
+    static constexpr std::uint32_t kActivePruneMaxIters = 12u;
+    std::vector<std::uint32_t>    active_check_stamp;
+    std::vector<std::uint32_t>    active_var_stamp;
+    std::vector<std::uint32_t>    active_parity_stamp;
+    std::vector<std::uint8_t>     active_parity;
+    std::vector<Index>            active_checks;
+    std::vector<Index>            active_vars;
+    std::vector<Index>            active_touched_checks;
+    AlignedVector<MsgScalar>      active_post;
+    AlignedVector<Bit>            active_hard;
+    std::uint32_t                 active_stamp_epoch  = 0u;
+    std::uint32_t                 active_parity_epoch = 0u;
+
     Stage0LookupTable            s0_table{};
     Xoshiro256StarStar           rng{};
 
@@ -285,6 +309,17 @@ private:
                         std::uint32_t& iters_out,
                         std::uint32_t& flips_out,
                         std::uint32_t& best_syn_wt_io) noexcept;
+
+    bool try_prior_tilt(std::span<const Bit> syndrome,
+                        std::uint32_t member_id,
+                        MsgScalar clip,
+                        std::uint32_t& iters_io,
+                        std::uint32_t& flips_io) noexcept;
+
+    bool run_active_subgraph_bp(std::span<const Bit> syndrome,
+                                bool fill_full_posterior,
+                                std::uint32_t& iters_out,
+                                std::uint32_t& flips_out) noexcept;
 
     bool run_dmem_check_var_iter(MsgScalar alpha,
                                  std::span<const Bit> syndrome,
@@ -355,6 +390,11 @@ private:
 
     // v7.0.0: Offline S_DEM^(3)/S_DEM^(4) + Zobrist plan (empty when !enable_feed && !feed_light_descent).
     FeedPlan           feed_plan_{};
+
+    // v7.2.0 Phase B: cached A/B toggles (read once at init from environment).
+    bool               prior_tilt_enabled_   = true;
+    bool               active_prune_enabled_ = true;
+    bool               tilt_counted_         = false;
 
     DecodeWorkspace    ws_;
 };

@@ -518,7 +518,7 @@ qldpc_config_t qldpc_nuclear_config(void) {
 }
 
 const char* qldpc_version(void) {
-    return "7.1.1";
+    return "7.2.0";
 }
 
 const char* qldpc_simd_isa(void) {

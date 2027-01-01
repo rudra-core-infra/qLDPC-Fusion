@@ -1,6 +1,6 @@
 """
 Pure-stdlib Python ctypes wrapper for libqldpc_fusion.so implementing the
-Google Stim + Sinter Decoder / CompiledDecoder interface (v7.1.1).
+Google Stim + Sinter Decoder / CompiledDecoder interface (v7.2.0).
 
 Zero runtime dependencies. Includes Ctrl+C-safe chunked batching for
 accuracy/ensemble modes while preserving bit-for-bit determinism across
@@ -211,7 +211,7 @@ def version(lib_path: Optional[str | os.PathLike[str]] = None) -> str:
 
 
 def simd_isa(lib_path: Optional[str | os.PathLike[str]] = None) -> str:
-    """Return the active compile-time SIMD ISA string ('AVX-512F', 'AVX2', or 'Scalar')."""
+    """Return the active SIMD ISA string ('AVX-512F', 'AVX2+FMA', 'NEON', or 'Scalar')."""
     return _LibHandle.load(lib_path).qldpc_simd_isa().decode("utf-8")
 
 

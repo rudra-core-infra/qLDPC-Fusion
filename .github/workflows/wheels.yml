@@ -1,4 +1,4 @@
-name: Build manylinux_2_28 Wheels
+name: Build Universal Wheels
 
 on:
   push:
@@ -7,22 +7,81 @@ on:
   workflow_dispatch:
 
 jobs:
-  build_wheels:
-    name: Build cp312-manylinux_x86_64 wheel
+  build_linux_x86_64:
+    name: Build py3-none-manylinux_2_28_x86_64 wheel (Runtime ISA Dispatch)
     runs-on: ubuntu-24.04
+    container:
+      image: quay.io/pypa/manylinux_2_28_x86_64
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build portable manylinux_2_28 wheel
-        uses: pypa/cibuildwheel@v2.22.0
-        env:
-          CIBW_BUILD: cp312-manylinux_x86_64
-          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
-          CIBW_ENVIRONMENT: QLDPC_PORTABLE=1
-          CIBW_TEST_COMMAND: python3 -c "import qldpc_fusion; assert qldpc_fusion.__version__ == '7.1.1'; assert len(qldpc_fusion.custom_decoders()) == 6; print('OK', qldpc_fusion.__version__, qldpc_fusion.simd_isa())"
+      - name: Build libqldpc_fusion.so with runtime ISA dispatch (AVX-512F -> AVX2+FMA -> Scalar)
+        run: |
+          QLDPC_RUNTIME_DISPATCH=1 make clean shared
+          echo "Checking GLIBC symbol versions <= 2.28..."
+          GLIBC_BAD=$(objdump -T build/libqldpc_fusion.so | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | awk -F_ '$2+0 > 2.28 {print}')
+          if [ -n "$GLIBC_BAD" ]; then
+            echo "ERROR: Found GLIBC symbols newer than 2.28: $GLIBC_BAD"
+            exit 1
+          fi
+          objdump -T build/libqldpc_fusion.so | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -n 5
 
-      - name: Upload wheel artifact
+      - name: Build and retag universal py3-none-manylinux_2_28_x86_64 wheel
+        run: |
+          mkdir -p wheelhouse
+          /opt/python/cp312-cp312/bin/python -m pip install --no-cache-dir build wheel
+          QLDPC_RUNTIME_DISPATCH=1 /opt/python/cp312-cp312/bin/python -m build --wheel --outdir wheelhouse
+          /opt/python/cp312-cp312/bin/wheel tags \
+            --platform-tag manylinux_2_28_x86_64 \
+            --python-tag py3 \
+            --abi-tag none \
+            --remove \
+            wheelhouse/*.whl
+          ls -la wheelhouse/
+
+      - name: Smoke-test wheel across ISA tiers
+        run: |
+          /opt/python/cp312-cp312/bin/python -m pip install --no-cache-dir wheelhouse/qldpc_fusion-*-py3-none-manylinux_2_28_x86_64.whl
+          QLDPC_FORCE_ISA=scalar /opt/python/cp312-cp312/bin/python -c "import qldpc_fusion; assert qldpc_fusion.__version__ == '7.2.0'; assert qldpc_fusion.simd_isa() == 'Scalar'; assert len(qldpc_fusion.custom_decoders()) == 6; print('OK scalar')"
+          QLDPC_FORCE_ISA=avx2 /opt/python/cp312-cp312/bin/python -c "import qldpc_fusion; assert qldpc_fusion.__version__ == '7.2.0'; isa = qldpc_fusion.simd_isa(); assert isa in ('AVX2+FMA', 'Scalar'); print('OK avx2-req ->', isa)"
+          /opt/python/cp312-cp312/bin/python -c "import qldpc_fusion; assert qldpc_fusion.__version__ == '7.2.0'; print('OK auto ->', qldpc_fusion.simd_isa())"
+          /opt/python/cp312-cp312/bin/python tests/test_v720_dispatch.py
+
+      - name: Upload Linux wheel artifact
         uses: actions/upload-artifact@v4
         with:
-          name: qldpc-fusion-wheels
+          name: qldpc-fusion-wheel-linux-x86_64
+          path: wheelhouse/*.whl
+
+  build_macos_arm64:
+    name: Build py3-none-macosx_11_0_arm64 wheel (ARM64 NEON)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and retag universal py3-none-macosx_11_0_arm64 wheel
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+          CXX: clang++
+        run: |
+          mkdir -p wheelhouse
+          python3 -m pip install --no-cache-dir build wheel
+          python3 -m build --wheel --outdir wheelhouse
+          wheel tags \
+            --platform-tag macosx_11_0_arm64 \
+            --python-tag py3 \
+            --abi-tag none \
+            --remove \
+            wheelhouse/*.whl
+          ls -la wheelhouse/
+
+      - name: Smoke-test ARM64 NEON wheel
+        run: |
+          python3 -m pip install --no-cache-dir wheelhouse/qldpc_fusion-*-py3-none-macosx_11_0_arm64.whl
+          python3 -c "import qldpc_fusion; assert qldpc_fusion.__version__ == '7.2.0'; assert qldpc_fusion.simd_isa() == 'NEON'; assert len(qldpc_fusion.custom_decoders()) == 6; print('OK NEON', qldpc_fusion.__version__)"
+
+      - name: Upload macOS ARM64 wheel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: qldpc-fusion-wheel-macos-arm64
           path: wheelhouse/*.whl

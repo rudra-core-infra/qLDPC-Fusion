@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 
@@ -381,6 +382,38 @@ void DecodeWorkspace::allocate(const TannerGraph& graph, const DecoderConfig& cf
         feed_ws.clear();
     }
 
+    // v7.2.0 Phase B: PriorTilt (arXiv:2611.13373) flip counters (zero hot-loop alloc).
+    tilt_flips.assign(n, std::uint8_t{0});
+    tilt_prev_hard.assign(n, Bit{0});
+
+    // v7.2.0 Phase B: Active-Syndrome 2-hop subgraph pruning (0 bytes for n < 32768).
+    active_stamp_epoch  = 0u;
+    active_parity_epoch = 0u;
+    if (n >= kActivePruneMinVars && m > 0u) {
+        active_check_stamp.assign(m, 0u);
+        active_var_stamp.assign(n, 0u);
+        active_parity_stamp.assign(m, 0u);
+        active_parity.assign(m, std::uint8_t{0});
+        active_checks.clear();
+        active_checks.reserve(m);
+        active_vars.clear();
+        active_vars.reserve(n);
+        active_touched_checks.clear();
+        active_touched_checks.reserve(m);
+        active_post.assign(n, 0.0f);
+        active_hard.assign(n, Bit{0});
+    } else {
+        active_check_stamp.clear();
+        active_var_stamp.clear();
+        active_parity_stamp.clear();
+        active_parity.clear();
+        active_checks.clear();
+        active_vars.clear();
+        active_touched_checks.clear();
+        active_post.clear();
+        active_hard.clear();
+    }
+
     s0_table.build(graph);
     rng.reseed(cfg.relay.seed);
 }
@@ -458,7 +491,14 @@ MemoryFootprint DecodeWorkspace::memory_footprint(const TannerGraph& graph) cons
         (astar_syn_a.size() + astar_syn_b.size()) * sizeof(std::uint64_t) +
         astar_order.capacity() * sizeof(std::uint32_t) +
         astar_cand_list.capacity() * sizeof(AStarCand) +
-        feed_ws.memory_bytes();
+        feed_ws.memory_bytes() +
+        tilt_flips.size() * sizeof(std::uint8_t) +
+        tilt_prev_hard.size() * sizeof(Bit) +
+        (active_check_stamp.size() + active_var_stamp.size() + active_parity_stamp.size()) * sizeof(std::uint32_t) +
+        active_parity.size() * sizeof(std::uint8_t) +
+        (active_checks.capacity() + active_vars.capacity() + active_touched_checks.capacity()) * sizeof(Index) +
+        active_post.size() * sizeof(MsgScalar) +
+        active_hard.size() * sizeof(Bit);
 
     fp.hot_working_set_bytes   = fp.tanner_csr_csc_bytes + fp.bp_hot_bytes + fp.stage0_lut_bytes;
     fp.total_working_set_bytes = fp.hot_working_set_bytes + fp.stage3_scratch_bytes;
@@ -511,6 +551,11 @@ RelayBPDecoder::RelayBPDecoder(const TannerGraph& graph, DecoderConfig config)
         config_.ensemble_delta = 0.0;
     }
     base_seed_ = config_.relay.seed;
+    const char* env_pt = std::getenv("QLDPC_DISABLE_PRIORTILT");
+    prior_tilt_enabled_ = !(env_pt && env_pt[0] == '1' && env_pt[1] == '\0');
+    const char* env_ap = std::getenv("QLDPC_DISABLE_ACTIVE_PRUNE");
+    active_prune_enabled_ = !(env_ap && env_ap[0] == '1' && env_ap[1] == '\0');
+    tilt_counted_ = false;
     ws_.allocate(graph_, config_);
     if (config_.enable_feed || config_.feed_light_descent) {
         feed_plan_.build(graph_, 0u, {}, {}, base_seed_);
@@ -1008,9 +1053,20 @@ bool RelayBPDecoder::run_stage1_nms(std::span<const Bit> syndrome,
 
     iters_out = 0;
     flips_out = 0;
+    tilt_counted_ = false;
     std::uint32_t no_flip_streak = 0;
+    const std::uint32_t max_it = config_.stage1.max_iter;
+    const bool count_tilt = prior_tilt_enabled_ && !layered && (max_it > 0u);
+    const std::uint32_t tilt_start = (max_it > DecodeWorkspace::kPriorTiltWindow)
+        ? (max_it - (DecodeWorkspace::kPriorTiltWindow - 1u))
+        : 1u;
 
-    for (std::uint32_t iter = 1; iter <= config_.stage1.max_iter; ++iter) {
+    for (std::uint32_t iter = 1; iter <= max_it; ++iter) {
+        if (count_tilt && iter >= tilt_start && !tilt_counted_) {
+            std::fill_n(ws_.tilt_flips.data(), n, std::uint8_t{0});
+            std::copy_n(ws_.prev_hard.data(), n, ws_.tilt_prev_hard.data());
+            tilt_counted_ = true;
+        }
         const MsgScalar alpha = adaptive
             ? (iter < ws_.alpha_lut.size() ? ws_.alpha_lut[iter] : 1.0f)
             : fixed_alpha;
@@ -1027,6 +1083,19 @@ bool RelayBPDecoder::run_stage1_nms(std::span<const Bit> syndrome,
         iters_out = iter;
         if (ok) return true;
 
+        if (tilt_counted_) {
+            std::uint8_t* __restrict tf = ws_.tilt_flips.data();
+            Bit* __restrict tph = ws_.tilt_prev_hard.data();
+            const Bit* __restrict cur_h = ws_.hard.data();
+            for (std::size_t v = 0; v < n; ++v) {
+                const Bit h = cur_h[v];
+                if (h != tph[v]) {
+                    if (tf[v] < 255u) ++tf[v];
+                    tph[v] = h;
+                }
+            }
+        }
+
         if (flips_iter == 0) {
             if (stall_lim > 0 && ++no_flip_streak >= stall_lim) break;
         } else {
@@ -1040,6 +1109,446 @@ bool RelayBPDecoder::run_stage1_nms(std::span<const Bit> syndrome,
         }
     }
     return false;
+}
+
+// -----------------------------------------------------------------------------
+// v7.2.0 Phase B: PriorTilt (arXiv:2611.13373) Sparse Oscillating-Node Fast-Path
+// Strictly syndrome-verified (H * e == s); always restores original priors.
+// -----------------------------------------------------------------------------
+bool RelayBPDecoder::try_prior_tilt(std::span<const Bit> syndrome,
+                                    std::uint32_t member_id,
+                                    MsgScalar clip,
+                                    std::uint32_t& iters_io,
+                                    std::uint32_t& flips_io) noexcept {
+    if (!prior_tilt_enabled_ || !tilt_counted_ ||
+        config_.stage1.schedule != BPSchedule::Flooding) {
+        return false;
+    }
+    const std::size_t n = graph_.num_vars();
+    const std::size_t m = graph_.num_checks();
+    if (n == 0u || m == 0u || ws_.tilt_flips.size() < n) {
+        return false;
+    }
+
+    const std::uint32_t target_k = std::clamp<std::uint32_t>(
+        static_cast<std::uint32_t>((n + 199u) / 200u),
+        2u,
+        DecodeWorkspace::kPriorTiltMaxK);
+
+    struct TiltPick {
+        Index        var;
+        std::uint8_t flips;
+        float        abs_post;
+    };
+    auto better_pick = [](const TiltPick& a, const TiltPick& b) noexcept -> bool {
+        if (a.flips != b.flips) return a.flips > b.flips;
+        if (a.abs_post != b.abs_post) return a.abs_post < b.abs_post;
+        return a.var < b.var;
+    };
+
+    TiltPick top[DecodeWorkspace::kPriorTiltMaxK]{};
+    std::uint32_t top_n = 0u;
+
+    const std::uint8_t* __restrict tf   = ws_.tilt_flips.data();
+    const MsgScalar*    __restrict post = ws_.posterior.data();
+    for (std::size_t v = 0; v < n; ++v) {
+        const std::uint8_t fc = tf[v];
+        if (fc == 0u) continue;
+        const TiltPick cand{static_cast<Index>(v), fc, std::fabs(post[v])};
+        if (top_n == target_k && !better_pick(cand, top[top_n - 1u])) {
+            continue;
+        }
+        std::uint32_t pos = (top_n < target_k) ? top_n++ : (target_k - 1u);
+        while (pos > 0u && better_pick(cand, top[pos - 1u])) {
+            top[pos] = top[pos - 1u];
+            --pos;
+        }
+        top[pos] = cand;
+    }
+    if (top_n == 0u) {
+        return false;
+    }
+
+    // Save state that could otherwise perturb Stage 2/3 if this 6-iter trial misses.
+    std::copy_n(ws_.posterior.data(), n, ws_.prev_posterior.data());
+    std::copy_n(ws_.hard.data(), n, ws_.tilt_prev_hard.data());
+    const Xoshiro256StarStar rng_snap = ws_.rng;
+
+    const Index* __restrict csc_ptr    = graph_.csc_col_ptr().data();
+    const Index* __restrict csc_to_csr = graph_.csc_to_csr().data();
+    MsgScalar saved_priors[DecodeWorkspace::kPriorTiltMaxK]{};
+
+    const std::uint64_t mem_salt = static_cast<std::uint64_t>(member_id + 1u) * 0x9E3779B97F4A7C15ULL;
+    for (std::uint32_t k = 0u; k < top_n; ++k) {
+        const Index v = top[k].var;
+        const MsgScalar orig_p = ws_.prior_f[v];
+        saved_priors[k] = orig_p;
+        const float abs_p = std::fabs(orig_p);
+        const MsgScalar mag = std::max(1.25f, 0.35f * abs_p);
+        const bool neg = (((ws_.rng.next_u64() ^ mem_salt) & 1ULL) != 0ULL);
+        const MsgScalar tilted = clip_f(orig_p + (neg ? -mag : mag), clip);
+        ws_.prior_f[v] = tilted;
+        const MsgScalar p_delta = tilted - orig_p;
+        for (Index ek = csc_ptr[v]; ek < csc_ptr[v + 1u]; ++ek) {
+            const Index e = csc_to_csr[ek];
+            ws_.q_msg[e] = clip_f(ws_.q_msg[e] + p_delta, clip);
+        }
+    }
+
+    const MsgScalar tilt_alpha = config_.stage1.adaptive_alpha
+        ? (ws_.alpha_lut.size() > 1u ? ws_.alpha_lut.back() : 1.0f)
+        : static_cast<MsgScalar>(config_.stage1.fixed_alpha);
+
+    bool converged = false;
+    for (std::uint32_t ti = 1u; ti <= DecodeWorkspace::kPriorTiltMaxIters; ++ti) {
+        std::uint32_t flips_iter = 0u;
+        const bool ok = run_dmem_check_var_iter(tilt_alpha,
+                                                syndrome,
+                                                clip,
+                                                /*use_memory=*/false,
+                                                /*skip_q_update_if_converged=*/true,
+                                                flips_iter,
+                                                flips_io);
+        ++iters_io;
+        if (ok && graph_.satisfies_syndrome(ws_.hard, syndrome)) {
+            converged = true;
+            break;
+        }
+    }
+
+    // ALWAYS restore original priors immediately.
+    for (std::uint32_t k = 0u; k < top_n; ++k) {
+        ws_.prior_f[top[k].var] = saved_priors[k];
+    }
+
+    if (!converged) {
+        std::copy_n(ws_.prev_posterior.data(), n, ws_.posterior.data());
+        std::copy_n(ws_.tilt_prev_hard.data(), n, ws_.hard.data());
+        std::copy_n(ws_.tilt_prev_hard.data(), n, ws_.prev_hard.data());
+        ws_.rng = rng_snap;
+        return false;
+    }
+    return true;
+}
+
+// -----------------------------------------------------------------------------
+// v7.2.0 Phase B: Active-Syndrome 2-Hop Subgraph Pruning (num_vars >= 32768)
+// Strictly O(active) epoch-stamped expansion + <=12 local layered NMS iters +
+// exact full-graph syndrome check (H * e == s with e[inactive] = 0).
+// -----------------------------------------------------------------------------
+bool RelayBPDecoder::run_active_subgraph_bp(std::span<const Bit> syndrome,
+                                            bool fill_full_posterior,
+                                            std::uint32_t& iters_out,
+                                            std::uint32_t& flips_out) noexcept {
+    iters_out = 0u;
+    flips_out = 0u;
+    if (!active_prune_enabled_ || config_.stage1.max_iter == 0u) {
+        return false;
+    }
+    const std::size_t n = graph_.num_vars();
+    const std::size_t m = graph_.num_checks();
+    if (n < DecodeWorkspace::kActivePruneMinVars || m == 0u ||
+        ws_.active_var_stamp.size() < n || ws_.active_check_stamp.size() < m) {
+        return false;
+    }
+
+    if (ws_.active_stamp_epoch == std::numeric_limits<std::uint32_t>::max()) {
+        std::fill(ws_.active_check_stamp.begin(), ws_.active_check_stamp.end(), 0u);
+        std::fill(ws_.active_var_stamp.begin(), ws_.active_var_stamp.end(), 0u);
+        ws_.active_stamp_epoch = 0u;
+    }
+    const std::uint32_t epoch = ++ws_.active_stamp_epoch;
+
+    const Index* __restrict row_ptr = graph_.csr_row_ptr().data();
+    const Index* __restrict col_idx = graph_.csr_col_idx().data();
+    const Index* __restrict csc_ptr = graph_.csc_col_ptr().data();
+    const Index* __restrict csc_row = graph_.csc_row_idx().data();
+    const Bit*   __restrict syn     = syndrome.data();
+
+    auto& a_checks = ws_.active_checks;
+    auto& a_vars   = ws_.active_vars;
+    std::uint32_t* __restrict c_stamp = ws_.active_check_stamp.data();
+    std::uint32_t* __restrict v_stamp = ws_.active_var_stamp.data();
+
+    a_checks.clear();
+    a_vars.clear();
+
+    // Hop 0: all unsatisfied checks (deterministic ascending order).
+    for (std::size_t c = 0u; c < m; ++c) {
+        if (syn[c] & 1u) {
+            c_stamp[c] = epoch;
+            a_checks.push_back(static_cast<Index>(c));
+        }
+    }
+    if (a_checks.empty()) {
+        return false;
+    }
+    const std::size_t hop0_checks_end = a_checks.size();
+    const std::size_t half_n = n / 2u;
+
+    // Hop 1 vars: incident to unsatisfied checks.
+    for (std::size_t ci = 0u; ci < hop0_checks_end; ++ci) {
+        const Index c = a_checks[ci];
+        for (Index e = row_ptr[c]; e < row_ptr[c + 1u]; ++e) {
+            const Index v = col_idx[e];
+            if (v_stamp[v] != epoch) {
+                v_stamp[v] = epoch;
+                a_vars.push_back(v);
+                if (a_vars.size() >= half_n) {
+                    return false;
+                }
+            }
+        }
+    }
+    const std::size_t hop1_vars_end = a_vars.size();
+
+    // Hop 1 checks: incident to Hop-1 vars.
+    for (std::size_t vi = 0u; vi < hop1_vars_end; ++vi) {
+        const Index v = a_vars[vi];
+        for (Index k = csc_ptr[v]; k < csc_ptr[v + 1u]; ++k) {
+            const Index c = csc_row[k];
+            if (c_stamp[c] != epoch) {
+                c_stamp[c] = epoch;
+                a_checks.push_back(c);
+            }
+        }
+    }
+    const std::size_t hop1_checks_end = a_checks.size();
+
+    // Hop 2 vars: incident to Hop-1 checks.
+    for (std::size_t ci = hop0_checks_end; ci < hop1_checks_end; ++ci) {
+        const Index c = a_checks[ci];
+        for (Index e = row_ptr[c]; e < row_ptr[c + 1u]; ++e) {
+            const Index v = col_idx[e];
+            if (v_stamp[v] != epoch) {
+                v_stamp[v] = epoch;
+                a_vars.push_back(v);
+                if (a_vars.size() >= half_n) {
+                    return false;
+                }
+            }
+        }
+    }
+    if (a_vars.empty() || a_vars.size() >= half_n) {
+        return false;
+    }
+
+    const MsgScalar clip = static_cast<MsgScalar>(config_.stage1.llr_clip);
+    const MsgScalar fixed_alpha = static_cast<MsgScalar>(config_.stage1.fixed_alpha);
+    const bool adaptive = config_.stage1.adaptive_alpha;
+    const MsgScalar* __restrict prior_f = ws_.prior_f.data();
+    MsgScalar*       __restrict post    = ws_.active_post.data();
+    Bit*             __restrict ahard   = ws_.active_hard.data();
+    MsgScalar*       __restrict r       = ws_.r_msg.data();
+    MsgScalar*       __restrict q       = ws_.q_msg.data();
+
+    for (Index v : a_vars) {
+        const MsgScalar p = prior_f[v];
+        post[v]  = p;
+        ahard[v] = (p < 0.0f) ? 1u : 0u;
+    }
+    for (Index c : a_checks) {
+        for (Index e = row_ptr[c]; e < row_ptr[c + 1u]; ++e) {
+            r[e] = 0.0f;
+        }
+    }
+
+    auto verify_active_full_syndrome = [&]() noexcept -> bool {
+        if (ws_.active_parity_epoch == std::numeric_limits<std::uint32_t>::max()) {
+            std::fill(ws_.active_parity_stamp.begin(), ws_.active_parity_stamp.end(), 0u);
+            ws_.active_parity_epoch = 0u;
+        }
+        const std::uint32_t p_epoch = ++ws_.active_parity_epoch;
+        std::uint32_t* __restrict p_stamp = ws_.active_parity_stamp.data();
+        std::uint8_t*  __restrict p_val   = ws_.active_parity.data();
+        auto& touched = ws_.active_touched_checks;
+        touched.clear();
+
+        for (Index v : a_vars) {
+            if ((ahard[v] & 1u) == 0u) continue;
+            for (Index k = csc_ptr[v]; k < csc_ptr[v + 1u]; ++k) {
+                const Index c = csc_row[k];
+                if (p_stamp[c] != p_epoch) {
+                    p_stamp[c] = p_epoch;
+                    p_val[c]   = 1u;
+                    touched.push_back(c);
+                } else {
+                    p_val[c] ^= 1u;
+                }
+            }
+        }
+        // Every syndrome[c] == 1 check is in a_checks (Hop 0).
+        for (Index c : a_checks) {
+            const std::uint8_t par = (p_stamp[c] == p_epoch) ? p_val[c] : std::uint8_t{0};
+            if ((syn[c] & 1u) != par) return false;
+        }
+        // Boundary checks outside a_checks have syndrome[c] == 0 and must have even parity.
+        for (Index c : touched) {
+            if (c_stamp[c] != epoch && (p_val[c] & 1u) != 0u) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    auto fast_clip = [](MsgScalar x, MsgScalar limit) noexcept -> MsgScalar {
+        return (x > limit) ? limit : ((x < -limit) ? -limit : x);
+    };
+
+    constexpr Index kStackDeg = 128;
+    MsgScalar q_local[kStackDeg];
+    const std::uint32_t max_burst = std::min<std::uint32_t>(
+        DecodeWorkspace::kActivePruneMaxIters,
+        config_.stage1.max_iter);
+
+    bool converged = false;
+    for (std::uint32_t iter = 1u; iter <= max_burst; ++iter) {
+        const MsgScalar alpha = adaptive
+            ? (iter < ws_.alpha_lut.size() ? ws_.alpha_lut[iter] : 1.0f)
+            : fixed_alpha;
+        std::uint32_t flips_iter = 0u;
+
+        for (Index c : a_checks) {
+            const Index start = row_ptr[c];
+            const Index end   = row_ptr[c + 1u];
+            const Index deg   = end - start;
+            if (deg == 0) continue;
+
+            if (deg == 1) {
+                const Index v = col_idx[start];
+                if (v_stamp[v] == epoch) {
+                    const MsgScalar qv = fast_clip(post[v] - r[start], clip);
+                    const MsgScalar rn = (syn[c] & 1u) ? -clip : clip;
+                    const MsgScalar pn = fast_clip(qv + rn, clip);
+                    r[start] = rn;
+                    post[v]  = pn;
+                    const Bit h_new = (pn < 0.0f) ? 1u : 0u;
+                    if (h_new != ahard[v]) {
+                        ahard[v] = h_new;
+                        ++flips_iter;
+                    }
+                }
+                continue;
+            }
+
+            int prod_sign = (syn[c] & 1u) ? -1 : 1;
+            MsgScalar min1 = clip;
+            MsgScalar min2 = clip;
+            Index min1_off = 0;
+
+            if (deg <= kStackDeg) {
+                for (Index d = 0; d < deg; ++d) {
+                    const Index e = start + d;
+                    const Index v = col_idx[e];
+                    const MsgScalar qv = (v_stamp[v] == epoch)
+                        ? fast_clip(post[v] - r[e], clip)
+                        : fast_clip(prior_f[v], clip);
+                    q_local[d] = qv;
+                    if (qv < 0.0f) prod_sign = -prod_sign;
+                    const MsgScalar mag = (qv < 0.0f) ? -qv : qv;
+                    if (mag < min1) {
+                        min2 = min1;
+                        min1 = mag;
+                        min1_off = d;
+                    } else if (mag < min2) {
+                        min2 = mag;
+                    }
+                }
+
+                const MsgScalar scaled_min1 = alpha * min1;
+                const MsgScalar scaled_min2 = alpha * min2;
+
+                for (Index d = 0; d < deg; ++d) {
+                    const Index e = start + d;
+                    const Index v = col_idx[e];
+                    const MsgScalar qv = q_local[d];
+                    const int sign_e = (qv < 0.0f) ? -prod_sign : prod_sign;
+                    const MsgScalar mag = (d == min1_off) ? scaled_min2 : scaled_min1;
+                    const MsgScalar rn = (sign_e < 0) ? -mag : mag;
+                    r[e] = rn;
+                    if (v_stamp[v] == epoch) {
+                        const MsgScalar pn = fast_clip(qv + rn, clip);
+                        post[v] = pn;
+                        const Bit h_new = (pn < 0.0f) ? 1u : 0u;
+                        if (h_new != ahard[v]) {
+                            ahard[v] = h_new;
+                            ++flips_iter;
+                        }
+                    }
+                }
+            } else {
+                for (Index e = start; e < end; ++e) {
+                    const Index v = col_idx[e];
+                    const MsgScalar qv = (v_stamp[v] == epoch)
+                        ? fast_clip(post[v] - r[e], clip)
+                        : fast_clip(prior_f[v], clip);
+                    q[e] = qv;
+                    if (qv < 0.0f) prod_sign = -prod_sign;
+                    const MsgScalar mag = (qv < 0.0f) ? -qv : qv;
+                    if (mag < min1) {
+                        min2 = min1;
+                        min1 = mag;
+                        min1_off = e;
+                    } else if (mag < min2) {
+                        min2 = mag;
+                    }
+                }
+
+                const MsgScalar scaled_min1 = alpha * min1;
+                const MsgScalar scaled_min2 = alpha * min2;
+
+                for (Index e = start; e < end; ++e) {
+                    const Index v = col_idx[e];
+                    const MsgScalar qv = q[e];
+                    const int sign_e = (qv < 0.0f) ? -prod_sign : prod_sign;
+                    const MsgScalar mag = (e == min1_off) ? scaled_min2 : scaled_min1;
+                    const MsgScalar rn = (sign_e < 0) ? -mag : mag;
+                    r[e] = rn;
+                    if (v_stamp[v] == epoch) {
+                        const MsgScalar pn = fast_clip(qv + rn, clip);
+                        post[v] = pn;
+                        const Bit h_new = (pn < 0.0f) ? 1u : 0u;
+                        if (h_new != ahard[v]) {
+                            ahard[v] = h_new;
+                            ++flips_iter;
+                        }
+                    }
+                }
+            }
+        }
+
+        iters_out = iter;
+        flips_out += flips_iter;
+
+        if (flips_iter > 0u || iter == 1u) {
+            if (verify_active_full_syndrome()) {
+                converged = true;
+                break;
+            }
+        }
+        if (flips_iter == 0u && iter >= 2u) {
+            break;
+        }
+    }
+
+    if (!converged) {
+        return false;
+    }
+
+    // Materialize exact full-graph correction vector (0 on all inactive vars).
+    std::fill_n(ws_.hard.data(), n, Bit{0});
+    for (Index v : a_vars) {
+        ws_.hard[v] = ahard[v];
+    }
+    if (fill_full_posterior) {
+        std::copy_n(prior_f, n, ws_.posterior.data());
+        for (Index v : a_vars) {
+            ws_.posterior[v] = post[v];
+        }
+        std::copy_n(ws_.hard.data(), n, ws_.best_syn_hard.data());
+        std::copy_n(ws_.posterior.data(), n, ws_.best_posterior.data());
+    }
+    return true;
 }
 
 // -----------------------------------------------------------------------------
@@ -2678,7 +3187,19 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                 st.obs_mask           = 0ULL;
                 st.obs_hash           = 0ULL;
 
-                const bool s1_ok = run_stage1_nms(syndrome.first(m), st.s1_iters, st.flips, st.best_syn_wt);
+                bool s1_ok = run_active_subgraph_bp(
+                    syndrome.first(m), /*fill_full_posterior=*/true, st.s1_iters, st.flips);
+                if (!s1_ok) {
+                    s1_ok = run_stage1_nms(syndrome.first(m), st.s1_iters, st.flips, st.best_syn_wt);
+                    if (!s1_ok && st.s1_iters >= config_.stage1.max_iter) {
+                        s1_ok = try_prior_tilt(
+                            syndrome.first(m),
+                            member,
+                            static_cast<MsgScalar>(config_.stage1.llr_clip),
+                            st.s1_iters,
+                            st.flips);
+                    }
+                }
                 tot_s1_iters += st.s1_iters;
                 tot_flips    += st.flips;
                 if (member == 0u && ws_.astar_beam_cap > 0u) {
@@ -2904,7 +3425,19 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                 std::uint32_t m_best_syn_wt = syn_weight;
                 std::uint32_t m_solutions = 0;
 
-                const bool s1_ok = run_stage1_nms(syndrome.first(m), m_s1_iters, m_flips, m_best_syn_wt);
+                bool s1_ok = run_active_subgraph_bp(
+                    syndrome.first(m), /*fill_full_posterior=*/true, m_s1_iters, m_flips);
+                if (!s1_ok) {
+                    s1_ok = run_stage1_nms(syndrome.first(m), m_s1_iters, m_flips, m_best_syn_wt);
+                    if (!s1_ok && m_s1_iters >= config_.stage1.max_iter) {
+                        s1_ok = try_prior_tilt(
+                            syndrome.first(m),
+                            member,
+                            static_cast<MsgScalar>(config_.stage1.llr_clip),
+                            m_s1_iters,
+                            m_flips);
+                    }
+                }
                 tot_s1_iters += m_s1_iters;
                 if (member == 0u && ws_.astar_beam_cap > 0u) {
                     std::copy_n(ws_.posterior.data(), n, ws_.astar_post_snap.data());
@@ -3196,7 +3729,19 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
     std::uint32_t s1_iters    = 0;
     std::uint32_t flips       = 0;
     std::uint32_t best_syn_wt = syn_weight;
-    const bool s1_ok = run_stage1_nms(syndrome.first(m), s1_iters, flips, best_syn_wt);
+    bool s1_ok = run_active_subgraph_bp(
+        syndrome.first(m), /*fill_full_posterior=*/acc_mode, s1_iters, flips);
+    if (!s1_ok) {
+        s1_ok = run_stage1_nms(syndrome.first(m), s1_iters, flips, best_syn_wt);
+        if (!s1_ok && s1_iters >= config_.stage1.max_iter) {
+            s1_ok = try_prior_tilt(
+                syndrome.first(m),
+                0u,
+                static_cast<MsgScalar>(config_.stage1.llr_clip),
+                s1_iters,
+                flips);
+        }
+    }
     res.stage1_iters         = s1_iters;
     res.total_iters          = s1_iters;
     res.total_flips          = flips;
