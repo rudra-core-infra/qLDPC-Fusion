@@ -65,9 +65,10 @@ jobs:
           CXX: clang++
         run: |
           mkdir -p wheelhouse
-          python3 -m pip install --no-cache-dir build wheel
-          python3 -m build --wheel --outdir wheelhouse
-          wheel tags \
+          python3 -m venv .venv
+          .venv/bin/pip install --no-cache-dir build wheel
+          .venv/bin/python -m build --wheel --outdir wheelhouse
+          .venv/bin/wheel tags \
             --platform-tag macosx_11_0_arm64 \
             --python-tag py3 \
             --abi-tag none \
@@ -77,8 +78,8 @@ jobs:
 
       - name: Smoke-test ARM64 NEON wheel
         run: |
-          python3 -m pip install --no-cache-dir wheelhouse/qldpc_fusion-*-py3-none-macosx_11_0_arm64.whl
-          python3 -c "import qldpc_fusion; assert qldpc_fusion.__version__ == '7.3.0'; assert qldpc_fusion.simd_isa() == 'NEON'; assert len(qldpc_fusion.custom_decoders()) == 6; print('OK NEON', qldpc_fusion.__version__)"
+          .venv/bin/pip install --no-cache-dir wheelhouse/qldpc_fusion-*-py3-none-macosx_11_0_arm64.whl
+          .venv/bin/python -c "import qldpc_fusion; assert qldpc_fusion.__version__ == '7.3.0'; assert qldpc_fusion.simd_isa() == 'NEON'; assert len(qldpc_fusion.custom_decoders()) == 6; print('OK NEON', qldpc_fusion.__version__)"
 
       - name: Upload macOS ARM64 wheel artifact
         uses: actions/upload-artifact@v4
