@@ -708,7 +708,7 @@ void test_b8_roundtrip_and_errors() {
 void test_c_api_and_batch_zero_alloc() {
     std::cout << "Running test_c_api_and_batch_zero_alloc...\n";
 
-    check(std::strcmp(qldpc_version(), "7.3.0") == 0, "qldpc_version() returns 7.3.0");
+    check(std::strcmp(qldpc_version(), "8.0.0") == 0, "qldpc_version() returns 8.0.0");
 
     // 1. Error handling across C ABI boundary (no exceptions escape)
     char err_buf[256] = {};
@@ -1021,7 +1021,7 @@ void test_dem_hardening_edge_cases() {
 }
 
 void test_mt_batch_determinism_and_zero_alloc() {
-    check(std::strcmp(qldpc_version(), "7.3.0") == 0, "qldpc_version() reports 7.3.0");
+    check(std::strcmp(qldpc_version(), "8.0.0") == 0, "qldpc_version() reports 8.0.0");
     check(qldpc_simd_isa() != nullptr && std::strlen(qldpc_simd_isa()) > 0, "qldpc_simd_isa() non-empty");
 
     const StimDEM dem = StimDEM::load_file("data/rotated_surface_d5_r5.dem");
@@ -4099,6 +4099,232 @@ void test_v730_speed_and_confidence() {
     }
 }
 
+void test_v800_apex_bp_and_parity() {
+    std::cout << "\n[Test] v8.0.0 APEX Core (u16/u32 CSR, Dynamic Scratch, Fused BP, O(1) Parity, Fast Trim)\n";
+
+    struct EnvRestore {
+        const char* name;
+        bool        had_prev;
+        std::string prev_val;
+        EnvRestore(const char* k, const char* val) : name(k), had_prev(false) {
+            if (const char* old = std::getenv(k)) {
+                had_prev = true;
+                prev_val = old;
+            }
+            if (val) {
+                setenv(k, val, 1);
+            } else {
+                unsetenv(k);
+            }
+        }
+        ~EnvRestore() {
+            if (had_prev) {
+                setenv(name, prev_val.c_str(), 1);
+            } else {
+                unsetenv(name);
+            }
+        }
+    };
+
+    // 1. Fast preset Stage-2 smart trim (non-fast presets strictly unchanged).
+    {
+        const qldpc_config_t df = qldpc_default_config();
+        const qldpc_config_t rt = qldpc_realtime_config();
+        const qldpc_config_t fd = qldpc_feed_config();
+        const qldpc_config_t ch = qldpc_challenge_config();
+        const qldpc_config_t nu = qldpc_nuclear_config();
+        check(df.num_sets == 4u && df.set_max_iter == 8u,
+              "v8.0.0: fast preset trimmed to num_sets=4, set_max_iter=8");
+        check(rt.num_sets == 35u && rt.set_max_iter == 30u &&
+              fd.num_sets == 20u && fd.set_max_iter == 25u &&
+              ch.num_sets == 60u && ch.set_max_iter == 40u &&
+              nu.num_sets == 120u && nu.set_max_iter == 50u,
+              "v8.0.0: realtime/feed/challenge/nuclear presets strictly unchanged");
+    }
+
+    // 2. Compact uint16_t CSR columns on BB144 (n=144 <= 65535) + O(1) parity & A/B fallback.
+    {
+        const CSSCode bb144 = CSSCode::make_bb_144_12_12();
+        const TannerGraph& g = bb144.hx;
+        check(g.has_u16_cols() && g.csr_col_idx_u16().size() == g.num_edges() && g.validate(),
+              "v8.0.0: BB144 populates and validates compact uint16_t CSR columns");
+
+        std::vector<Bit> err(g.num_vars(), 0u);
+        err[3] = 1u; err[19] = 1u; err[77] = 1u; err[121] = 1u;
+        std::vector<Bit> syn(g.num_checks(), 0u);
+        g.compute_syndrome(err, syn);
+        std::vector<Scalar> priors(g.num_vars(), RelayBPDecoder::prob_to_llr(0.01));
+        std::vector<Bit> corr_apex(g.num_vars(), 0u), corr_leg(g.num_vars(), 0u);
+
+        for (BPSchedule sched : {BPSchedule::Layered, BPSchedule::Flooding}) {
+            DecoderConfig cfg{};
+            cfg.stage0.enabled = false;
+            cfg.stage1.schedule = sched;
+            cfg.relay.schedule  = sched;
+            cfg.stage1.max_iter = 25u;
+            cfg.relay.num_sets  = 4u;
+            cfg.relay.set_max_iter = 10u;
+
+            {
+                EnvRestore guard("QLDPC_DISABLE_APEX_BP", nullptr);
+                RelayBPDecoder dec(g, cfg);
+                // Warm once then verify zero hot-path allocations.
+                const DecodeResult r_warm = dec.decode(syn, priors, corr_apex);
+                check(r_warm.converged && g.satisfies_syndrome(corr_apex, syn),
+                      "v8.0.0: BB144 APEX BP converges with exact H * e == s");
+                check(dec.workspace().parity_synced && dec.workspace().unsat_checks == 0u,
+                      "v8.0.0: BB144 APEX BP O(1) unsat_checks == 0 on convergence");
+
+                g_alloc_count = 0;
+                const DecodeResult r = dec.decode(syn, priors, corr_apex);
+                check(g_alloc_count == 0, "v8.0.0: BB144 APEX BP performs zero heap allocations");
+                check(r.converged && g.satisfies_syndrome(corr_apex, syn),
+                      "v8.0.0: BB144 APEX BP zero-alloc decode satisfies syndrome");
+            }
+            {
+                EnvRestore guard("QLDPC_DISABLE_APEX_BP", "1");
+                RelayBPDecoder dec(g, cfg);
+                const DecodeResult r = dec.decode(syn, priors, corr_leg);
+                check(r.converged && g.satisfies_syndrome(corr_leg, syn),
+                      "v8.0.0: QLDPC_DISABLE_APEX_BP=1 fallback converges with exact H * e == s");
+            }
+            check(corr_apex == corr_leg,
+                  "v8.0.0: APEX BP matches legacy fallback correction on BB144");
+        }
+    }
+
+    // 3. High-degree check row (deg = 256 > kStackDeg=128) on u16 graph + dynamic row_q_scratch.
+    {
+        constexpr std::size_t kVars = 512u;
+        constexpr std::size_t kChecks = 4u;
+        std::vector<std::pair<Index, Index>> edges;
+        edges.reserve(256u + 3u * 16u);
+        for (Index v = 0u; v < 256u; ++v) edges.emplace_back(0u, v);
+        for (Index c = 1u; c < kChecks; ++c) {
+            for (Index k = 0u; k < 16u; ++k) {
+                edges.emplace_back(c, static_cast<Index>(c * 32u + k));
+            }
+        }
+        const TannerGraph g = TannerGraph::from_edges(kChecks, kVars, edges);
+        check(g.has_u16_cols() && g.validate(),
+              "v8.0.0: deg=256 u16 graph validates");
+        std::vector<Bit> err(kVars, 0u);
+        err[10] = 1u; err[200] = 1u; err[33] = 1u;
+        std::vector<Bit> syn(kChecks, 0u);
+        g.compute_syndrome(err, syn);
+        std::vector<Scalar> priors(kVars, RelayBPDecoder::prob_to_llr(0.02));
+        priors[10] = RelayBPDecoder::prob_to_llr(0.45);
+        priors[200] = RelayBPDecoder::prob_to_llr(0.45);
+        std::vector<Bit> corr(kVars, 0u);
+
+        for (BPSchedule sched : {BPSchedule::Layered, BPSchedule::Flooding}) {
+            DecoderConfig cfg{};
+            cfg.stage0.enabled = false;
+            cfg.stage1.schedule = sched;
+            cfg.relay.schedule  = sched;
+            cfg.stage1.max_iter = 20u;
+            RelayBPDecoder dec(g, cfg);
+            check(dec.workspace().row_q_scratch.size() >= 256u,
+                  "v8.0.0: row_q_scratch dynamically sized >= max_check_deg (256)");
+            g_alloc_count = 0;
+            const DecodeResult r = dec.decode(syn, priors, corr);
+            check(g_alloc_count == 0, "v8.0.0: deg=256 APEX BP performs zero heap allocations");
+            check(r.converged && g.satisfies_syndrome(corr, syn),
+                  "v8.0.0: deg=256 APEX BP satisfies H * e == s");
+            if (dec.workspace().parity_synced) {
+                std::vector<Bit> check_syn(kChecks, 0u);
+                g.compute_syndrome(dec.workspace().hard, check_syn);
+                std::uint32_t expected_unsat = 0u;
+                for (std::size_t c = 0u; c < kChecks; ++c) {
+                    expected_unsat += static_cast<std::uint32_t>((check_syn[c] ^ syn[c]) & 1u);
+                }
+                check(dec.workspace().unsat_checks == expected_unsat,
+                      "v8.0.0: deg=256 O(1) unsat_checks matches exact syndrome weight");
+            }
+        }
+    }
+
+    // 4. Transparent uint32_t CSR column path (num_vars = 65537 > 65535).
+    {
+        constexpr std::size_t kVars = 65537u;
+        constexpr std::size_t kChecks = 8u;
+        std::vector<std::pair<Index, Index>> edges;
+        for (Index c = 0u; c < kChecks; ++c) {
+            edges.emplace_back(c, c * 3u);
+            edges.emplace_back(c, c * 3u + 1u);
+            edges.emplace_back(c, c * 3u + 2u);
+            if (c == 0u || c == 7u) {
+                edges.emplace_back(c, static_cast<Index>(kVars - 1u)); // col 65536!
+            }
+        }
+        const TannerGraph g = TannerGraph::from_edges(kChecks, kVars, edges);
+        check(!g.has_u16_cols() && g.csr_col_idx_u16().empty() && g.validate(),
+              "v8.0.0: num_vars=65537 uses transparent uint32_t CSR path");
+
+        std::vector<Bit> err(kVars, 0u);
+        err[kVars - 1u] = 1u;
+        std::vector<Bit> syn(kChecks, 0u);
+        g.compute_syndrome(err, syn);
+        std::vector<Scalar> priors(kVars, RelayBPDecoder::prob_to_llr(0.01));
+        priors[kVars - 1u] = RelayBPDecoder::prob_to_llr(0.49);
+        std::vector<Bit> corr(kVars, 0u);
+
+        for (BPSchedule sched : {BPSchedule::Layered, BPSchedule::Flooding}) {
+            DecoderConfig cfg{};
+            cfg.stage0.enabled = false;
+            cfg.stage1.schedule = sched;
+            cfg.relay.schedule  = sched;
+            cfg.stage1.max_iter = 20u;
+            RelayBPDecoder dec(g, cfg);
+            g_alloc_count = 0;
+            const DecodeResult r = dec.decode(syn, priors, corr);
+            check(g_alloc_count == 0, "v8.0.0: u32 (n=65537) APEX BP performs zero heap allocations");
+            check(r.converged && g.satisfies_syndrome(corr, syn) &&
+                  dec.workspace().unsat_checks == 0u,
+                  "v8.0.0: u32 (n=65537) APEX BP recovers col 65536 with unsat_checks == 0");
+        }
+    }
+
+    // 5. Incremental parity matches exact syndrome weight across non-convergent & Relay iterations.
+    {
+        const CSSCode bb144 = CSSCode::make_bb_144_12_12();
+        const TannerGraph& g = bb144.hx;
+        std::vector<Bit> err(g.num_vars(), 0u);
+        for (std::size_t v = 0u; v < g.num_vars(); v += 7u) err[v] = 1u; // heavy error -> triggers Relay!
+        std::vector<Bit> syn(g.num_checks(), 0u);
+        g.compute_syndrome(err, syn);
+        std::vector<Scalar> priors(g.num_vars(), RelayBPDecoder::prob_to_llr(0.08));
+        priors[0] = -1.5; // force non-zero initial hard[0] = 1!
+        std::vector<Bit> corr(g.num_vars(), 0u);
+
+        for (BPSchedule sched : {BPSchedule::Layered, BPSchedule::Flooding}) {
+            DecoderConfig cfg{};
+            cfg.stage0.enabled = false;
+            cfg.stage3.enabled = false;
+            cfg.stage1.schedule = sched;
+            cfg.relay.schedule  = sched;
+            cfg.stage1.max_iter = 6u;
+            cfg.relay.enabled   = true;
+            cfg.relay.pre_iter  = 4u;
+            cfg.relay.num_sets  = 3u;
+            cfg.relay.set_max_iter = 5u;
+            cfg.relay.adaptive_budget = false;
+            RelayBPDecoder dec(g, cfg);
+            (void)dec.decode(syn, priors, corr);
+            check(dec.workspace().parity_synced,
+                  "v8.0.0: parity_synced remains true across Stage 1 + Stage 2 Relay");
+            std::vector<Bit> check_syn(g.num_checks(), 0u);
+            g.compute_syndrome(dec.workspace().hard, check_syn);
+            std::uint32_t expected_unsat = 0u;
+            for (std::size_t c = 0u; c < g.num_checks(); ++c) {
+                expected_unsat += static_cast<std::uint32_t>((check_syn[c] ^ syn[c]) & 1u);
+            }
+            check(dec.workspace().unsat_checks == expected_unsat,
+                  "v8.0.0: O(1) unsat_checks matches exact syndrome weight after Relay + negative prior");
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -4143,6 +4369,7 @@ int main() {
     test_f22_stage0_fp64_best_weight();
     test_v720_prior_tilt_and_active_prune();
     test_v730_speed_and_confidence();
+    test_v800_apex_bp_and_parity();
 
     std::cout << "\nUnit tests complete: " << g_passed << " passed, " << g_failed << " failed.\n";
     return (g_failed == 0) ? 0 : 1;

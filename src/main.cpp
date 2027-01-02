@@ -773,7 +773,7 @@ int run_batch_b8_mode(const StimDEM& dem,
     js << std::fixed << std::setprecision(6)
        << "{\n"
        << "  \"mode\": \"batch_b8\",\n"
-       << "  \"version\": \"7.3.0\",\n"
+       << "  \"version\": \"8.0.0\",\n"
        << "  \"simd_isa\": \"" << simd::isa_name() << "\",\n"
        << "  \"threads\": " << eff_threads << ",\n"
        << "  \"dem\": \"" << json_escape(dem.name) << "\",\n"
@@ -805,7 +805,7 @@ int run_batch_b8_mode(const StimDEM& dem,
         std::cout << js.str();
     } else {
         std::cout << "=================================================================\n"
-                  << "qLDPC-Fusion v7.3.0 Stim .b8 Batch Benchmark\n"
+                  << "qLDPC-Fusion v8.0.0 Stim .b8 Batch Benchmark\n"
                   << "=================================================================\n"
                   << "DEM               : " << dem.name << " (det=" << nd << ", mech=" << nm << ", obs=" << no << ")\n"
                   << "Engine            : SIMD=" << simd::isa_name() << " | threads=" << eff_threads

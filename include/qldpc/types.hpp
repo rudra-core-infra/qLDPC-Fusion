@@ -57,8 +57,8 @@ struct Stage1Config {
 struct RelayConfig {
     bool          enabled              = true;
     std::uint32_t pre_iter             = 6;      // Initial uniform-memory pre-leg iterations
-    std::uint32_t num_sets             = 16;     // Explicit max legs (used when adaptive_budget=false)
-    std::uint32_t set_max_iter         = 18;     // Max iterations per relay leg
+    std::uint32_t num_sets             = 4;      // v8.0.0 fast-preset smart trim (other presets override explicitly)
+    std::uint32_t set_max_iter         = 8;      // v8.0.0 fast-preset max iterations per relay leg
     Scalar        gamma0               = 0.25;   // Uniform memory strength for pre-leg
     Scalar        gamma_min            = -0.30;  // Negative bound enables trapping-set "forgetting"
     Scalar        gamma_max            = 0.70;   // Positive bound damps oscillations

@@ -59,6 +59,14 @@ struct DecodeWorkspace {
     AlignedVector<Bit>           best_syn_hard;
     AlignedVector<std::uint32_t> oscillation_count;
 
+    // v8.0.0: APEX Core dynamic L1 row scratch (sized to max_check_deg), flipped var buffer,
+    // and O(1) incremental check-parity state (zero hot-path heap allocations).
+    AlignedVector<MsgScalar>     row_q_scratch;
+    std::vector<Index>           flipped_vars;
+    std::vector<std::uint8_t>    check_parity;
+    std::uint32_t                unsat_checks  = 0u;
+    bool                         parity_synced = false;
+
     // Stage 3a scratch (oscillation-guided bit flip / BP-SF)
     std::vector<Bit>             sf_cand;
     std::vector<Bit>             sf_syn;
@@ -336,6 +344,11 @@ private:
                                 std::uint32_t& flips_this_iter_out,
                                 std::uint32_t& total_flips_io) noexcept;
 
+    // v8.0.0: O(1) incremental check-parity synchronization helpers.
+    void sync_check_parity(std::span<const Bit> syndrome,
+                           std::span<const Bit> hard) noexcept;
+    void apply_flipped_vars_parity(std::uint32_t flipped_count) noexcept;
+
     bool run_stage3a_bitflip(std::span<const Bit> syndrome,
                              std::span<Bit> correction_out,
                              std::uint32_t& flips_io) noexcept;
@@ -407,6 +420,7 @@ private:
     bool               prior_tilt_enabled_     = false;
     bool               active_prune_enabled_   = true;
     bool               fast_conf_exit_enabled_ = true;
+    bool               apex_bp_enabled_        = true;
     bool               tilt_counted_           = false;
 
     DecodeWorkspace    ws_;

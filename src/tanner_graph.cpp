@@ -69,6 +69,13 @@ TannerGraph TannerGraph::from_dense(std::size_t num_checks,
         }
     }
 
+    if (num_vars <= 65535u) {
+        g.csr_col_idx_u16_.resize(nnz);
+        for (std::size_t e = 0; e < nnz; ++e) {
+            g.csr_col_idx_u16_[e] = static_cast<std::uint16_t>(g.csr_col_idx_[e]);
+        }
+    }
+
     return g;
 }
 
@@ -136,6 +143,13 @@ TannerGraph TannerGraph::from_edges(std::size_t num_checks,
         }
     }
 
+    if (num_vars <= 65535u) {
+        g.csr_col_idx_u16_.resize(nnz);
+        for (std::size_t e = 0; e < nnz; ++e) {
+            g.csr_col_idx_u16_[e] = static_cast<std::uint16_t>(g.csr_col_idx_[e]);
+        }
+    }
+
     return g;
 }
 
@@ -188,12 +202,16 @@ bool TannerGraph::validate() const noexcept {
     const std::size_t nnz = csr_col_idx_.size();
     if (csr_row_ptr_.back() != nnz || csc_col_ptr_.back() != nnz) return false;
     if (csc_row_idx_.size() != nnz || csc_to_csr_.size() != nnz) return false;
+    const bool expect_u16 = (num_vars_ <= 65535u);
+    if (expect_u16 && csr_col_idx_u16_.size() != nnz) return false;
+    if (!expect_u16 && !csr_col_idx_u16_.empty()) return false;
 
     std::vector<std::uint8_t> seen(nnz, 0);
     for (std::size_t c = 0; c < num_checks_; ++c) {
         if (csr_row_ptr_[c] > csr_row_ptr_[c + 1]) return false;
         for (Index e = csr_row_ptr_[c]; e < csr_row_ptr_[c + 1]; ++e) {
             if (csr_col_idx_[e] >= num_vars_) return false;
+            if (expect_u16 && csr_col_idx_u16_[e] != static_cast<std::uint16_t>(csr_col_idx_[e])) return false;
         }
     }
     for (std::size_t v = 0; v < num_vars_; ++v) {

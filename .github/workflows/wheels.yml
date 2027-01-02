@@ -17,9 +17,9 @@ jobs:
 
       - name: Build libqldpc_fusion.so with runtime ISA dispatch (AVX-512F -> AVX2+FMA -> Scalar)
         run: |
-          QLDPC_RUNTIME_DISPATCH=1 make clean all shared
-          echo "Checking GLIBC symbol versions <= 2.28..."
-          GLIBC_BAD=$(objdump -T build/libqldpc_fusion.so | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | awk -F'[_.]' '$2+0 > 2 || ($2+0 == 2 && $3+0 > 28) {print}')
+          QLDPC_RUNTIME_DISPATCH=1 make clean shared
+          echo "Checking GLIBC symbol versions <= 2.28 (integer major.minor)..."
+          GLIBC_BAD=$(objdump -T build/libqldpc_fusion.so | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | awk -F'[._]' '{if ($2+0 > 2 || ($2+0 == 2 && $3+0 > 28)) print}')
           if [ -n "$GLIBC_BAD" ]; then
             echo "ERROR: Found GLIBC symbols newer than 2.28: $GLIBC_BAD"
             exit 1
@@ -39,22 +39,67 @@ jobs:
             wheelhouse/*.whl
           ls -la wheelhouse/
 
-      - name: Smoke-test wheel across ISA tiers
+      - name: Smoke-test Linux x86_64 wheel across ISA tiers
         run: |
           /opt/python/cp312-cp312/bin/python -m pip install --no-cache-dir wheelhouse/qldpc_fusion-*-py3-none-manylinux_2_28_x86_64.whl
-          QLDPC_FORCE_ISA=scalar /opt/python/cp312-cp312/bin/python -c "import qldpc_fusion; assert qldpc_fusion.__version__ == '7.3.0'; assert qldpc_fusion.simd_isa() == 'Scalar'; assert len(qldpc_fusion.custom_decoders()) == 6; print('OK scalar')"
-          QLDPC_FORCE_ISA=avx2 /opt/python/cp312-cp312/bin/python -c "import qldpc_fusion; assert qldpc_fusion.__version__ == '7.3.0'; isa = qldpc_fusion.simd_isa(); assert isa in ('AVX2+FMA', 'Scalar'); print('OK avx2-req ->', isa)"
-          /opt/python/cp312-cp312/bin/python -c "import qldpc_fusion; assert qldpc_fusion.__version__ == '7.3.0'; print('OK auto ->', qldpc_fusion.simd_isa())"
+          QLDPC_FORCE_ISA=scalar /opt/python/cp312-cp312/bin/python -c "import qldpc_fusion; assert qldpc_fusion.__version__ == '8.0.0'; assert qldpc_fusion.simd_isa() == 'Scalar'; assert len(qldpc_fusion.custom_decoders()) == 6; print('OK scalar')"
+          QLDPC_FORCE_ISA=avx2 /opt/python/cp312-cp312/bin/python -c "import qldpc_fusion; assert qldpc_fusion.__version__ == '8.0.0'; isa = qldpc_fusion.simd_isa(); assert isa in ('AVX2+FMA', 'Scalar'); print('OK avx2-req ->', isa)"
+          /opt/python/cp312-cp312/bin/python -c "import qldpc_fusion; assert qldpc_fusion.__version__ == '8.0.0'; print('OK auto ->', qldpc_fusion.simd_isa())"
           /opt/python/cp312-cp312/bin/python tests/test_v720_dispatch.py
+          /opt/python/cp312-cp312/bin/python tests/test_v800_apex_bp.py
 
-      - name: Upload Linux wheel artifact
+      - name: Upload Linux x86_64 wheel artifact
         uses: actions/upload-artifact@v4
         with:
           name: qldpc-fusion-wheel-linux-x86_64
           path: wheelhouse/*.whl
 
+  build_linux_aarch64:
+    name: Build py3-none-manylinux_2_28_aarch64 wheel (ARM64 NEON)
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: quay.io/pypa/manylinux_2_28_aarch64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build libqldpc_fusion.so (native ARM64 NEON)
+        run: |
+          make clean shared
+          echo "Checking GLIBC symbol versions <= 2.28 (integer major.minor)..."
+          GLIBC_BAD=$(objdump -T build/libqldpc_fusion.so | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | awk -F'[._]' '{if ($2+0 > 2 || ($2+0 == 2 && $3+0 > 28)) print}')
+          if [ -n "$GLIBC_BAD" ]; then
+            echo "ERROR: Found GLIBC symbols newer than 2.28: $GLIBC_BAD"
+            exit 1
+          fi
+          objdump -T build/libqldpc_fusion.so | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -n 5
+
+      - name: Build and retag universal py3-none-manylinux_2_28_aarch64 wheel
+        run: |
+          mkdir -p wheelhouse
+          /opt/python/cp312-cp312/bin/python -m pip install --no-cache-dir build wheel
+          /opt/python/cp312-cp312/bin/python -m build --wheel --outdir wheelhouse
+          /opt/python/cp312-cp312/bin/wheel tags \
+            --platform-tag manylinux_2_28_aarch64 \
+            --python-tag py3 \
+            --abi-tag none \
+            --remove \
+            wheelhouse/*.whl
+          ls -la wheelhouse/
+
+      - name: Smoke-test Linux ARM64 NEON wheel
+        run: |
+          /opt/python/cp312-cp312/bin/python -m pip install --no-cache-dir wheelhouse/qldpc_fusion-*-py3-none-manylinux_2_28_aarch64.whl
+          /opt/python/cp312-cp312/bin/python -c "import qldpc_fusion; assert qldpc_fusion.__version__ == '8.0.0'; assert qldpc_fusion.simd_isa() == 'NEON'; assert len(qldpc_fusion.custom_decoders()) == 6; print('OK linux-arm64 NEON', qldpc_fusion.__version__)"
+          /opt/python/cp312-cp312/bin/python tests/test_v800_apex_bp.py
+
+      - name: Upload Linux ARM64 wheel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: qldpc-fusion-wheel-linux-aarch64
+          path: wheelhouse/*.whl
+
   build_macos_arm64:
-    name: Build py3-none-macosx_11_0_arm64 wheel (ARM64 NEON)
+    name: Build py3-none-macosx_11_0_arm64 wheel (Apple Silicon ARM64 NEON)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -66,7 +111,7 @@ jobs:
         run: |
           mkdir -p wheelhouse
           python3 -m venv .venv
-          .venv/bin/pip install --no-cache-dir build wheel
+          .venv/bin/python -m pip install --no-cache-dir build wheel
           .venv/bin/python -m build --wheel --outdir wheelhouse
           .venv/bin/wheel tags \
             --platform-tag macosx_11_0_arm64 \
@@ -76,10 +121,11 @@ jobs:
             wheelhouse/*.whl
           ls -la wheelhouse/
 
-      - name: Smoke-test ARM64 NEON wheel
+      - name: Smoke-test macOS Apple Silicon ARM64 NEON wheel
         run: |
-          .venv/bin/pip install --no-cache-dir wheelhouse/qldpc_fusion-*-py3-none-macosx_11_0_arm64.whl
-          .venv/bin/python -c "import qldpc_fusion; assert qldpc_fusion.__version__ == '7.3.0'; assert qldpc_fusion.simd_isa() == 'NEON'; assert len(qldpc_fusion.custom_decoders()) == 6; print('OK NEON', qldpc_fusion.__version__)"
+          .venv/bin/python -m pip install --no-cache-dir wheelhouse/qldpc_fusion-*-py3-none-macosx_11_0_arm64.whl
+          .venv/bin/python -c "import qldpc_fusion; assert qldpc_fusion.__version__ == '8.0.0'; assert qldpc_fusion.simd_isa() == 'NEON'; assert len(qldpc_fusion.custom_decoders()) == 6; print('OK macos-arm64 NEON', qldpc_fusion.__version__)"
+          .venv/bin/python tests/test_v800_apex_bp.py
 
       - name: Upload macOS ARM64 wheel artifact
         uses: actions/upload-artifact@v4

@@ -1,6 +1,6 @@
 """
 Pure-stdlib Python ctypes wrapper for libqldpc_fusion.so implementing the
-Google Stim + Sinter Decoder / CompiledDecoder interface (v7.3.0).
+Google Stim + Sinter Decoder / CompiledDecoder interface (v8.0.0).
 
 Zero runtime dependencies. Includes Ctrl+C-safe chunked batching for
 accuracy/ensemble modes while preserving bit-for-bit determinism across

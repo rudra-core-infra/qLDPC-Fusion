@@ -101,8 +101,8 @@ def main() -> int:
     assert BENCH_BIN.exists(), f"Missing {BENCH_BIN}"
     assert DEM_PATH.exists(), f"Missing {DEM_PATH}"
 
-    assert qldpc_fusion.__version__ == "7.3.0"
-    assert qldpc_fusion.version(SO_PATH) == "7.3.0"
+    assert qldpc_fusion.__version__ == "8.0.0"
+    assert qldpc_fusion.version(SO_PATH) == "8.0.0"
     checks += 2
 
     with tempfile.TemporaryDirectory() as td_str:
@@ -182,7 +182,7 @@ def main() -> int:
         r_auto = _isa_worker(None, sub_dets, "challenge")
         r_avx2 = _isa_worker("avx2", sub_dets, "challenge")
         r_scal = _isa_worker("scalar", sub_dets, "challenge")
-        assert r_auto["version"] == "7.3.0" and r_avx2["version"] == "7.3.0" and r_scal["version"] == "7.3.0"
+        assert r_auto["version"] == "8.0.0" and r_avx2["version"] == "8.0.0" and r_scal["version"] == "8.0.0"
         assert r_auto["obs_hex"] == r_avx2["obs_hex"] == r_scal["obs_hex"], (
             "Cross-ISA observable mismatch on challenge preset!"
         )

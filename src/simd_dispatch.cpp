@@ -68,6 +68,12 @@ DispatchTable resolve_dispatch() noexcept {
             &detail::blend_prior_f32_avx512,
             &detail::min12_sign_f32_avx512,
             &detail::c2v_write_f32_avx512,
+            &detail::layered_check_iter_f32_u16_avx512,
+            &detail::layered_check_iter_f32_u32_avx512,
+            &detail::flooding_c2v_scatter_f32_u16_avx512,
+            &detail::flooding_c2v_scatter_f32_u32_avx512,
+            &detail::flooding_q_update_f32_u16_avx512,
+            &detail::flooding_q_update_f32_u32_avx512,
         };
     }
     if (tier == IsaTier::AVX2FMA) {
@@ -78,6 +84,12 @@ DispatchTable resolve_dispatch() noexcept {
             &detail::blend_prior_f32_avx2,
             &detail::min12_sign_f32_avx2,
             &detail::c2v_write_f32_avx2,
+            &detail::layered_check_iter_f32_u16_avx2,
+            &detail::layered_check_iter_f32_u32_avx2,
+            &detail::flooding_c2v_scatter_f32_u16_avx2,
+            &detail::flooding_c2v_scatter_f32_u32_avx2,
+            &detail::flooding_q_update_f32_u16_avx2,
+            &detail::flooding_q_update_f32_u32_avx2,
         };
     }
 #else
@@ -90,6 +102,12 @@ DispatchTable resolve_dispatch() noexcept {
         &detail::blend_prior_f32_scalar,
         &detail::min12_sign_f32_scalar,
         &detail::c2v_write_f32_scalar,
+        &detail::layered_check_iter_f32_u16_scalar,
+        &detail::layered_check_iter_f32_u32_scalar,
+        &detail::flooding_c2v_scatter_f32_u16_scalar,
+        &detail::flooding_c2v_scatter_f32_u32_scalar,
+        &detail::flooding_q_update_f32_u16_scalar,
+        &detail::flooding_q_update_f32_u32_scalar,
     };
 }
 

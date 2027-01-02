@@ -1,60 +1,14 @@
-# qLDPC-Fusion v7.3.0 — Runtime-Dispatched C++20 SIMD qLDPC & Circuit-Level DEM Decoder
+# qLDPC-Fusion v8.0.0 — APEX Core (L2-Resident Fused SIMD BP + O(1) Incremental Parity + 3-Silicon CI)
 
-[![CI](https://github.com/rudra-core-infra/qLDPC-Fusion/actions/workflows/ci.yml/badge.svg)](https://github.com/rudra-core-infra/qLDPC-Fusion/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/qldpc-fusion.svg)](https://pypi.org/project/qldpc-fusion/)
-[![Python](https://img.shields.io/badge/python-3.9--3.14+-blue.svg)](https://pypi.org/project/qldpc-fusion/)
-[![SIMD](https://img.shields.io/badge/SIMD-AVX512F%20%7C%20AVX2%20%7C%20NEON%20%7C%20Scalar-brightgreen.svg)](https://github.com/rudra-core-infra/qLDPC-Fusion/releases/tag/v7.3.0)
-[![License](https://img.shields.io/badge/license-AGPL--3.0--only%20%2B%20Commercial-orange.svg)](#dual-licensing)
+Standalone, zero-dependency C++20 real-time CPU decoder targeting x86-64 (Runtime ISA Dispatch: **AVX-512F -> AVX2+FMA -> Scalar**, pure AVX-512F with zero DQ/BW/VL) and ARM64 (**NEON**, Linux `aarch64` & Apple Silicon `arm64`), fusing the **PanDEMonium-FEED** engine with **v8.0.0 APEX Core**:
 
-Standalone, zero-dependency C++20 qLDPC & Stim `.dem` decoder packaged as a single universal `py3-none-manylinux_2_28_x86_64` wheel (`GLIBC <= 2.28`, Python 3.9–3.14+) with automatic CPUID runtime SIMD dispatch (`AVX-512F -> AVX2+FMA -> Scalar`, plus ARM64 NEON in sdist), fusing **Interleaved PanDEMonium-FEED** (*Free Energy Estimator for Decoding*, arXiv:2612.35012), **bit-parallel 64-bit GF(2) OSD-CS**, **Degenerate Coset LSE**, **Residual Beam-A***, **12k Active-Syndrome 2-Hop Subgraph Pruning**, and **Native Calibrated Logical-Gap Confidence** (`decode_shots_with_confidence()`, arXiv:2612.31036).
-
-```bash
-pip install qldpc-fusion==7.3.0
-```
-
-```python
-import qldpc_fusion as q
-dec = q.QLDPCFusionSinterDecoder(preset="challenge", num_threads=8).compile_decoder_for_dem(dem=dem)
-predictions, confidence = dec.decode_shots_with_confidence(bit_packed_dets)
-```
-
-## Public PyPI Apples-to-Apples Battle Royale (`[[72,12,6]] @ p=0.004`)
-Exact same 1,000 shots (`500 X + 500 Z`, `seed=20270102`) from official Unitary Foundation `decoder-challenge v0.2.0` SHA-256-pinned DEMs on AMD Ryzen 5 8600G (`AVX-512F`, Python 3.14.4, all public PyPI packages):
-
-| Public PyPI Decoder | Threads | LFR (`1,000` X+Z) | Wall Time | vs IBM `relay-bp` (`nconv=5`) | Heralded `@95%` / `@90%` Ret |
-| --- | ---: | ---: | ---: | --- | --- |
-| `ldpc 3.0.0` `BP+LSD-0` | `1T` | `5.40%` (`54/1000`) | `0.92s` | Ultra-fast baseline | — |
-| `ldpc 3.0.0` `BP+OSD-0` | `1T` | `5.40%` (`54/1000`) | `0.87s` | Ultra-fast baseline | — |
-| `ldpc 3.0.0` `BP+OSD-CS (7)` | `1T` | `4.80%` (`48/1000`) | `1.92s` | Fast C++ baseline | — |
-| **IBM `relay-bp` (`nconv=5`)** | **`1T`** | **`3.20%` (`32/1000`)** | **`297.56s`** | **`1.0x` ref** | — |
-| **`qLDPC-Fusion 7.3.0` `feed`** | **`1T`** | **`2.80%` (`28/1000`)** | **`154.61s`** | **`1.9x` faster & `-12.5%` LFR** | **`1.47%` / `1.56%`** |
-| **`qLDPC-Fusion 7.3.0` `feed`** | **`8T`** | **`2.80%` (`28/1000`)** | **`34.13s`** | **`8.7x` faster & `-12.5%` LFR** | **`1.47%` / `1.56%`** |
-| **`qLDPC-Fusion 7.3.0` `challenge`** | **`8T`** | **`2.40%` (`24/1000`)** | **`111.11s`** | **`2.7x` faster & `-25.0%` LFR** | **`0.74%` (`-69%`) / `0.56%` (`-77%`)** |
-
-## Official Unitary Foundation `v0.2.0` 8/8 qLDPC + Color Clean Sweep
-Verified locally on SHA-256-pinned `v0.2.0` DEMs (`X+Z` pooled, Ryzen 5 8600G `AVX-512F`) vs live `v0.2.0` leaderboard `#1` leaders (Jan 2027):
-
-| Official v0.2 Code (`p`) | Live `#1` Leader | `qLDPC-Fusion` | Margin vs `#1` |
-| --- | ---: | ---: | --- |
-| `72-12-6` (`0.0040`) | `1.952%` (`sprocket`, sig) | **`0.90%–1.30%`** | **`-33%` to `-54%`** |
-| `48-4-7` (`0.0035`) | `0.961%` (`relaybp-v02`) | **`0.67%`** | **`-30.3%`** |
-| `56-6-7` (`0.0040`) | `0.760%` (`relaybp`) | **`0.30%`** (`3/1000`) | **`-60.5%`** |
-| `102-8-6` (`0.0035`) | `1.618%` (`relay-n30`) | **`0.60%`** (`6/1000`) | **`-62.9%`** |
-| `130-14-6` (`0.0030`) | `1.788%` (`relaybp-v02`) | **`0.60%`** (`6/1000`) | **`-66.4%`** |
-| `90-4-9` (`0.0045`, `1x`) | `2.340%` (`relay-n1`) | **`1.80%`** (`challenge`) / **`2.00%`** (`feed`) | **`-14.5%` to `-23.1%`** |
-| `104-30-8` (`0.0030`, `k=30`, `1x`) | `5.063%` (`relay-n1`) | **`4.60%`** (`feed`, `23/500`) | **`-9.1%`** |
-| `color 37-1-7` (`0.0030`) | `2.116%` (`relay-n10`) | **`1.60%`** (`8/500`) | **`-24.4%`** |
-
-### Monster Scale & Endurance (`v7.3.0`)
-- **IBM Two-Gross `[[288,12,18]]`** (`det=10368, mech=276480, p=0.002`, 500 shots, `fast`, 8T): **`0.00%` LFR (`0/500`)**, `38.09s` (`13.1 shots/s`).
-- **50,000-Shot Endurance (`72-12-6`, `fast`, 8T, with confidence):** `127.32s` (`392.7 shots/s`), `VmRSS: 143.54 -> 143.78 MB` (`+0.23 MB`).
-- **Verification:** `1,477/1,477` C++ unit tests + `41/41` confidence tests + `27/27` cross-ISA dispatch tests + `0` ASan/UBSan/LSan leaks + bit-exact `1T == 4T == 8T == reversed == chunked` SHA-256 determinism.
-
-## Forensic Analysis of Phase-1/2/3/4 Bottlenecks
-1. **Redundant `q[e]` extrinsic pass on converged iterations**: Skips `q[e]` update on convergence.
-2. **64-bit `double` message footprint & SIMD stack spills**: 32-bit `float` 64-byte aligned hot arrays keep `BB_[[144,12,12]]` hot working set inside L1 (30.04 KB); v4.0.0 eliminates stack spills in `min12_sign_f32` and vectorizes `c2v_write_f32` across 16-lane AVX-512F / 8-lane AVX2 registers.
-3. **Unnecessary syndrome checks on zero-flip iterations**: Skips `satisfies_syndrome()` when `flips_iter == 0` and aborts stalled legs early.
-4. **Sequential Stage-2 tail & Stage-3b `O(m*n)` scans**: Scale-aware adaptive Relay leg capping (`large_graph_max_sets=3` for `n > 1000` or residual `syn_wt/m >= 0.25`, `compact_max_sets=8` for `n <= 512`, `leg_stagnation_limit=2` early bailout) and strictly local `O(|active| + |used|)` frontier + counting-sort bucket packing in Stage 3b Cluster OSD-0.
+- **Full-Iteration Runtime-Dispatched SIMD BP Kernels** (`layered_check_iter_f32`, `flooding_c2v_scatter_f32`, `flooding_q_update_f32`) executing inside per-ISA translation units (`simd_avx512.cpp`, `simd_avx2.cpp`, `simd_scalar.cpp`) with dynamic L1-resident `row_q_scratch` (no `kStackDeg=128` miss on high-degree qLDPC DEM rows).
+- **Fused Flooding C2V + CSR Scatter-Accumulate**: Eliminates the `csc_to_csr` gather and Pass-2 variable sweep completely inside `run_dmem_check_var_iter()`.
+- **Compact `uint16_t` CSR Column Indices**: 2x smaller L2-resident CSR columns whenever `num_vars <= 65535`, with transparent `uint32_t` fallback for `num_vars > 65535`.
+- **O(1) Incremental Check-Parity Tracking**: Maintains `check_parity[]` and `unsat_checks` incrementally on bit flips across incident CSC checks — eliminating 91k-edge syndrome rescans in Stage 1, Stage 2 Relay, and Interleaved PanDEMonium Race.
+- **Fast-Preset Stage-2 Smart Trim**: Trims `fast` (`qldpc_default_config()`) to `num_sets=4, set_max_iter=8` while keeping `realtime`, `feed`, `challenge`, and `nuclear` 100% unchanged.
+- **3-Silicon Native Wheel CI** (`.github/workflows/wheels.yml`): `manylinux_2_28_x86_64`, `manylinux_2_28_aarch64`, and `macosx_11_0_arm64` with integer `(major, minor)` `GLIBC <= 2.28` validation.
+- **A/B Benchmark Toggle**: Set `QLDPC_DISABLE_APEX_BP=1` to fall back to the legacy v7.3.0 BP loops for live hardware A/B comparisons.
 
 ## Built-in Verified Codes (Exported to `data/*.csv`)
 - **Steane `[[7,1,3]]`** (`steane_{hx,hz,lx,lz}.csv`)
@@ -64,8 +18,8 @@ Verified locally on SHA-256-pinned `v0.2.0` DEMs (`X+Z` pooled, Ryzen 5 8600G `A
 
 ## 4-Stage Hybrid Fusion Architecture (Zero Heap Allocation in `decode()`)
 - **Stage 0**: Exact single-qubit syndrome signature open-addressed hash table (with bit-for-bit CSC verification).
-- **Stage 1**: Row-wise serial (Layered, default; Flooding via `--flooding`) adaptive-damped Normalized Min-Sum BP (`alpha(i)=1-2^-i`, LLR clip `±25`, `float` flat CSR/CSC, `kStackDeg=128` fast path, oscillation flip tracking).
-- **Stage 2**: Disordered-memory Relay-BP ensemble (`gamma_v ~ Uniform[-0.30, 0.70]`, `pre_iter=6`, `num_sets=16` with adaptive scale-aware cap, `set_max_iter=18`, `stop_nconv=1`, `stall_limit=4`, `leg_stagnation_limit=2`).
+- **Stage 1**: Row-wise serial (Layered, default; Flooding via `--flooding`) adaptive-damped Normalized Min-Sum BP (`alpha(i)=1-2^-i`, LLR clip `±25`, `float` flat CSR/CSC, dynamic `row_q_scratch`, oscillation flip tracking, O(1) incremental check-parity).
+- **Stage 2**: Disordered-memory Relay-BP ensemble (`gamma_v ~ Uniform[-0.30, 0.70]`, `pre_iter=6`, `num_sets=4` / `set_max_iter=8` in `fast` preset; `realtime`/`feed`/`challenge`/`nuclear` override explicitly).
 - **Stage 3**: Triggered only if Stages 0–2 fail:
   - **Stage 3a**: Oscillation-guided bit-flip (BP-SF style) over top-K oscillating/ambiguous qubits with incremental CSC syndrome XOR + optional pair search.
   - **Stage 3b**: Strictly local Cluster OSD-0 (BFS frontier + DSU + counting-sort bucket packing + bitset-packed GF(2) Gaussian elimination ordered by signed ascending posterior LLR), plus optional zero-allocation **OSD-CS (Combination Sweep)** via `--osd-cs <order>` / `osd_cs_order` testing weight-1 and weight-2 combinations of the least-reliable free columns using homogeneous back-substitution delta vectors.
@@ -88,17 +42,17 @@ Verified locally on SHA-256-pinned `v0.2.0` DEMs (`X+Z` pooled, Ryzen 5 8600G `A
   - **`nuclear`** (`--preset nuclear` / `qldpc_nuclear_config()` / Sinter `"qldpc_fusion_nuclear"`): exact v5.0.0 `nuclear` generator (`ensemble_size=8`, `race_slice_legs=8`, `pre_iter=60`, `num_sets=120`, `set_max_iter=50`, `stop_nconv=15`, `leg_stagnation_limit=120`, `osd_cs_order=7`, `consensus_early_stop=3`, `astar_beam_width=32`) + `enable_feed=1`, `feed_votes=7`.
 - **Packaging, CI Wheels & Citation**:
   - Installable pure-stdlib Python package (`pyproject.toml` with SPDX `license = "AGPL-3.0-only"`, `MANIFEST.in`, `setup.py`, `python/qldpc_fusion/`) exporting all 6 decoders: `qldpc_fusion`, `qldpc_fusion_window`, `qldpc_fusion_feed`, `qldpc_fusion_realtime`, `qldpc_fusion_challenge`, and `qldpc_fusion_nuclear`; `scripts/qldpc_sinter.py` delegates to it.
-  - Supports portable builds via `QLDPC_PORTABLE=1` (omits `-march=native`). Includes `CITATION.cff`, `.github/workflows/ci.yml`, and `.github/workflows/wheels.yml` (`pypa/cibuildwheel`, `py3-none-manylinux_2_28_x86_64`, `QLDPC_RUNTIME_DISPATCH=1`).
+  - Supports portable builds via `QLDPC_PORTABLE=1` (omits `-march=native`). Includes `CITATION.cff`, `.github/workflows/ci.yml`, and `.github/workflows/wheels.yml` (`pypa/cibuildwheel`, `cp312-manylinux_2_28_x86_64`, `QLDPC_PORTABLE=1`).
 
 ## Dual Licensing
 - **Open Source (`AGPL-3.0-only`)**: `qLDPC-Fusion` is free and open-source under the GNU Affero General Public License v3.0 (`LICENSE`), including for academic research, benchmarking, and open-source projects (such as Unitary Foundation challenges).
 - **Commercial License**: For proprietary, closed-source, or internal commercial deployment without AGPL-3.0-only copyleft obligations, a separate commercial license is available upon request from the maintainers.
 
-## Build, Test & Run Commands (v7.3.0)
+## Build, Test & Run Commands (v7.1.0)
 ```bash
 # Make (Release -O3 -march=native, zero dependencies, pthread only)
 make -j            # builds build/qldpc_bench & build/qldpc_tests
-make shared        # builds build/libqldpc_fusion.so (C ABI v7.3.0)
+make shared        # builds build/libqldpc_fusion.so (C ABI v7.1.0)
 make test          # runs all 520 unit tests
 
 # Portable build (no -march=native, suitable for redistribution / CI)
@@ -139,7 +93,7 @@ python3 scripts/compare_baselines.py --code bb144 --shots 2000 --p 0.03 --osd-cs
 python3 scripts/compare_baselines.py --dem data/rotated_surface_d5_r5.dem --shots 2000 --osd-cs10
 ```
 
-See `FORENSIC_AUDIT.md` for full forensic audit history (v7.3.0 verified at 1,477/1,477 C++ tests + 41/41 confidence + 27/27 dispatch tests under Release `AVX-512F`, `AVX2`, and ASan/UBSan/LSan `Scalar`, plus zero-warning `QLDPC_PORTABLE=1`), measured Surface d5 `.b8` benchmark numbers across all 5 presets, historical v2.0–v7.0 audit entries, and L1/L2/L3 cache footprint breakdown.
+See `FORENSIC_AUDIT.md` for v7.1.0 verification results (520/520 tests under Release `AVX-512F`, `AVX2`, and ASan/UBSan/LSan `Scalar`, plus zero-warning `QLDPC_PORTABLE=1`), measured Surface d5 `.b8` benchmark numbers across all 5 presets, historical v2.0–v7.0 audit entries, and L1/L2/L3 cache footprint breakdown.
 
 ## Measured Ablation Highlights (`BB_[[144,12,12]]`, Depolarizing, `-O3 -march=native`)
 | p | Pipeline | LER | Conv% | S0/S1/S2/S3a/S3b (%) | avg (µs) | p50 (µs) | p99 (µs) | p99.9 (µs) |

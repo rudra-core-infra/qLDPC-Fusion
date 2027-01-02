@@ -30,8 +30,13 @@ public:
     std::size_t num_edges()  const noexcept { return csr_col_idx_.size(); }
 
     // CSR (check -> var) flat arrays: edges for check c occupy [csr_row_ptr[c], csr_row_ptr[c+1]).
-    std::span<const Index> csr_row_ptr() const noexcept { return csr_row_ptr_; }
-    std::span<const Index> csr_col_idx() const noexcept { return csr_col_idx_; }
+    std::span<const Index>         csr_row_ptr()     const noexcept { return csr_row_ptr_; }
+    std::span<const Index>         csr_col_idx()     const noexcept { return csr_col_idx_; }
+    // v8.0.0: Compact uint16_t CSR column indices populated when num_vars() <= 65535 (2x smaller L2 footprint).
+    bool                           has_u16_cols()    const noexcept {
+        return num_vars_ <= 65535u && csr_col_idx_u16_.size() == csr_col_idx_.size();
+    }
+    std::span<const std::uint16_t> csr_col_idx_u16() const noexcept { return csr_col_idx_u16_; }
 
     // CSC (var -> check) flat arrays: edges for var v occupy [csc_col_ptr[v], csc_col_ptr[v+1]).
     // csc_to_csr[k] gives the canonical CSR edge index in O(1).
@@ -53,22 +58,24 @@ public:
     // Structural integrity check for CSR/CSC bijection and bounds.
     bool validate() const noexcept;
 
-    // Exact resident byte footprint of flat CSR + CSC arrays.
+    // Exact resident byte footprint of flat CSR + CSC arrays (including compact u16 CSR columns if active).
     std::size_t memory_bytes() const noexcept {
         return (csr_row_ptr_.size() + csr_col_idx_.size() +
-                csc_col_ptr_.size() + csc_row_idx_.size() + csc_to_csr_.size()) * sizeof(Index);
+                csc_col_ptr_.size() + csc_row_idx_.size() + csc_to_csr_.size()) * sizeof(Index) +
+               csr_col_idx_u16_.size() * sizeof(std::uint16_t);
     }
 
 private:
-    std::size_t        num_checks_ = 0;
-    std::size_t        num_vars_   = 0;
+    std::size_t                num_checks_ = 0;
+    std::size_t                num_vars_   = 0;
 
-    std::vector<Index> csr_row_ptr_;
-    std::vector<Index> csr_col_idx_;
+    std::vector<Index>         csr_row_ptr_;
+    std::vector<Index>         csr_col_idx_;
+    std::vector<std::uint16_t> csr_col_idx_u16_;
 
-    std::vector<Index> csc_col_ptr_;
-    std::vector<Index> csc_row_idx_;
-    std::vector<Index> csc_to_csr_;
+    std::vector<Index>         csc_col_ptr_;
+    std::vector<Index>         csc_row_idx_;
+    std::vector<Index>         csc_to_csr_;
 };
 
 } // namespace qldpc

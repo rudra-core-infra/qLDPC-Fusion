@@ -27,6 +27,36 @@ struct DispatchTable {
     void (*blend_prior_f32)(float* __restrict, const float* __restrict, const float* __restrict, const float* __restrict, std::size_t, float) noexcept;
     void (*min12_sign_f32)(const float* __restrict, std::size_t, float, int&, float&, float&, std::size_t&) noexcept;
     void (*c2v_write_f32)(float* __restrict, const float* __restrict, std::size_t, int, float, float, std::size_t) noexcept;
+    std::uint32_t (*layered_check_iter_f32_u16)(
+        std::size_t, const std::uint32_t* __restrict, const std::uint16_t* __restrict, const std::uint8_t* __restrict,
+        const std::uint32_t* __restrict, const std::uint32_t* __restrict,
+        float* __restrict, float* __restrict, float* __restrict,
+        std::uint8_t* __restrict, std::uint32_t* __restrict, std::uint8_t* __restrict, std::uint32_t&,
+        float, float, bool) noexcept;
+    std::uint32_t (*layered_check_iter_f32_u32)(
+        std::size_t, const std::uint32_t* __restrict, const std::uint32_t* __restrict, const std::uint8_t* __restrict,
+        const std::uint32_t* __restrict, const std::uint32_t* __restrict,
+        float* __restrict, float* __restrict, float* __restrict,
+        std::uint8_t* __restrict, std::uint32_t* __restrict, std::uint8_t* __restrict, std::uint32_t&,
+        float, float, bool) noexcept;
+    std::uint32_t (*flooding_c2v_scatter_f32_u16)(
+        std::size_t, std::size_t, const std::uint32_t* __restrict, const std::uint16_t* __restrict,
+        const std::uint8_t* __restrict, const float* __restrict, const float* __restrict, const float* __restrict,
+        float* __restrict, const float* __restrict, float* __restrict, float* __restrict,
+        std::uint8_t* __restrict, std::uint8_t* __restrict, std::uint32_t* __restrict, std::uint32_t* __restrict,
+        float, float, bool, bool) noexcept;
+    std::uint32_t (*flooding_c2v_scatter_f32_u32)(
+        std::size_t, std::size_t, const std::uint32_t* __restrict, const std::uint32_t* __restrict,
+        const std::uint8_t* __restrict, const float* __restrict, const float* __restrict, const float* __restrict,
+        float* __restrict, const float* __restrict, float* __restrict, float* __restrict,
+        std::uint8_t* __restrict, std::uint8_t* __restrict, std::uint32_t* __restrict, std::uint32_t* __restrict,
+        float, float, bool, bool) noexcept;
+    void (*flooding_q_update_f32_u16)(
+        std::size_t, const std::uint16_t* __restrict, const float* __restrict,
+        const float* __restrict, float* __restrict, float) noexcept;
+    void (*flooding_q_update_f32_u32)(
+        std::size_t, const std::uint32_t* __restrict, const float* __restrict,
+        const float* __restrict, float* __restrict, float) noexcept;
 };
 
 const DispatchTable& get_dispatch() noexcept;
@@ -84,6 +114,122 @@ inline void c2v_write_f32(float* __restrict r,
                           float scaled_min2,
                           std::size_t min1_off) noexcept {
     get_dispatch().c2v_write_f32(r, q, deg, prod_sign, scaled_min1, scaled_min2, min1_off);
+}
+
+inline std::uint32_t layered_check_iter_f32_u16(
+    std::size_t m,
+    const std::uint32_t* __restrict row_ptr,
+    const std::uint16_t* __restrict col_idx,
+    const std::uint8_t*  __restrict syn,
+    const std::uint32_t* __restrict csc_ptr,
+    const std::uint32_t* __restrict csc_row,
+    float*               __restrict r,
+    float*               __restrict q_scratch,
+    float*               __restrict post,
+    std::uint8_t*        __restrict hard,
+    std::uint32_t*       __restrict osc,
+    std::uint8_t*        __restrict check_parity,
+    std::uint32_t&       unsat_checks_io,
+    float                alpha,
+    float                clip,
+    bool                 track_osc) noexcept {
+    return get_dispatch().layered_check_iter_f32_u16(
+        m, row_ptr, col_idx, syn, csc_ptr, csc_row, r, q_scratch, post, hard, osc,
+        check_parity, unsat_checks_io, alpha, clip, track_osc);
+}
+
+inline std::uint32_t layered_check_iter_f32_u32(
+    std::size_t m,
+    const std::uint32_t* __restrict row_ptr,
+    const std::uint32_t* __restrict col_idx,
+    const std::uint8_t*  __restrict syn,
+    const std::uint32_t* __restrict csc_ptr,
+    const std::uint32_t* __restrict csc_row,
+    float*               __restrict r,
+    float*               __restrict q_scratch,
+    float*               __restrict post,
+    std::uint8_t*        __restrict hard,
+    std::uint32_t*       __restrict osc,
+    std::uint8_t*        __restrict check_parity,
+    std::uint32_t&       unsat_checks_io,
+    float                alpha,
+    float                clip,
+    bool                 track_osc) noexcept {
+    return get_dispatch().layered_check_iter_f32_u32(
+        m, row_ptr, col_idx, syn, csc_ptr, csc_row, r, q_scratch, post, hard, osc,
+        check_parity, unsat_checks_io, alpha, clip, track_osc);
+}
+
+inline std::uint32_t flooding_c2v_scatter_f32_u16(
+    std::size_t m,
+    std::size_t n,
+    const std::uint32_t* __restrict row_ptr,
+    const std::uint16_t* __restrict col_idx,
+    const std::uint8_t*  __restrict syn,
+    const float*         __restrict prior,
+    const float*         __restrict prev_p,
+    const float*         __restrict gam,
+    float*               __restrict eff_p,
+    const float*         __restrict q,
+    float*               __restrict r,
+    float*               __restrict post,
+    std::uint8_t*        __restrict hard,
+    std::uint8_t*        __restrict prev_h,
+    std::uint32_t*       __restrict osc,
+    std::uint32_t*       __restrict flipped_vars,
+    float                alpha,
+    float                clip,
+    bool                 use_memory,
+    bool                 track_osc) noexcept {
+    return get_dispatch().flooding_c2v_scatter_f32_u16(
+        m, n, row_ptr, col_idx, syn, prior, prev_p, gam, eff_p, q, r, post,
+        hard, prev_h, osc, flipped_vars, alpha, clip, use_memory, track_osc);
+}
+
+inline std::uint32_t flooding_c2v_scatter_f32_u32(
+    std::size_t m,
+    std::size_t n,
+    const std::uint32_t* __restrict row_ptr,
+    const std::uint32_t* __restrict col_idx,
+    const std::uint8_t*  __restrict syn,
+    const float*         __restrict prior,
+    const float*         __restrict prev_p,
+    const float*         __restrict gam,
+    float*               __restrict eff_p,
+    const float*         __restrict q,
+    float*               __restrict r,
+    float*               __restrict post,
+    std::uint8_t*        __restrict hard,
+    std::uint8_t*        __restrict prev_h,
+    std::uint32_t*       __restrict osc,
+    std::uint32_t*       __restrict flipped_vars,
+    float                alpha,
+    float                clip,
+    bool                 use_memory,
+    bool                 track_osc) noexcept {
+    return get_dispatch().flooding_c2v_scatter_f32_u32(
+        m, n, row_ptr, col_idx, syn, prior, prev_p, gam, eff_p, q, r, post,
+        hard, prev_h, osc, flipped_vars, alpha, clip, use_memory, track_osc);
+}
+
+inline void flooding_q_update_f32_u16(
+    std::size_t nnz,
+    const std::uint16_t* __restrict col_idx,
+    const float*         __restrict post,
+    const float*         __restrict r,
+    float*               __restrict q,
+    float                clip) noexcept {
+    get_dispatch().flooding_q_update_f32_u16(nnz, col_idx, post, r, q, clip);
+}
+
+inline void flooding_q_update_f32_u32(
+    std::size_t nnz,
+    const std::uint32_t* __restrict col_idx,
+    const float*         __restrict post,
+    const float*         __restrict r,
+    float*               __restrict q,
+    float                clip) noexcept {
+    get_dispatch().flooding_q_update_f32_u32(nnz, col_idx, post, r, q, clip);
 }
 
 #else // !defined(QLDPC_RUNTIME_DISPATCH)
@@ -462,6 +608,324 @@ inline void c2v_write_f32(float* __restrict r,
         const int sign_m = (q[min1_off] < 0.0f) ? -prod_sign : prod_sign;
         r[min1_off] = (sign_m < 0) ? -scaled_min2 : scaled_min2;
     }
+}
+
+namespace detail_native {
+
+inline float fast_clip_n(float x, float limit) noexcept {
+    return (x > limit) ? limit : ((x < -limit) ? -limit : x);
+}
+
+inline void update_parity_on_flip_n(std::uint32_t v,
+                                    const std::uint32_t* __restrict csc_ptr,
+                                    const std::uint32_t* __restrict csc_row,
+                                    std::uint8_t* __restrict check_parity,
+                                    std::uint32_t& unsat_checks_io) noexcept {
+    const std::uint32_t ck0 = csc_ptr[v];
+    const std::uint32_t ck1 = csc_ptr[v + 1u];
+    for (std::uint32_t ck = ck0; ck < ck1; ++ck) {
+        const std::uint32_t cc = csc_row[ck];
+        const std::uint8_t np = static_cast<std::uint8_t>(check_parity[cc] ^ 1u);
+        check_parity[cc] = np;
+        if (np) {
+            ++unsat_checks_io;
+        } else {
+            --unsat_checks_io;
+        }
+    }
+}
+
+template <typename ColIdx>
+inline std::uint32_t layered_check_iter_native(
+    std::size_t m,
+    const std::uint32_t* __restrict row_ptr,
+    const ColIdx*        __restrict col_idx,
+    const std::uint8_t*  __restrict syn,
+    const std::uint32_t* __restrict csc_ptr,
+    const std::uint32_t* __restrict csc_row,
+    float*               __restrict r,
+    float*               __restrict q_scratch,
+    float*               __restrict post,
+    std::uint8_t*        __restrict hard,
+    std::uint32_t*       __restrict osc,
+    std::uint8_t*        __restrict check_parity,
+    std::uint32_t&       unsat_checks_io,
+    float                alpha,
+    float                clip,
+    bool                 track_osc) noexcept {
+    std::uint32_t flips_iter = 0u;
+    for (std::size_t c = 0u; c < m; ++c) {
+        const std::uint32_t start = row_ptr[c];
+        const std::uint32_t end   = row_ptr[c + 1u];
+        const std::uint32_t deg   = end - start;
+        if (deg == 0u) continue;
+
+        if (deg == 1u) {
+            const std::uint32_t v = static_cast<std::uint32_t>(col_idx[start]);
+            const float qv = fast_clip_n(post[v] - r[start], clip);
+            const float rn = (syn[c] & 1u) ? -clip : clip;
+            const float pn = fast_clip_n(qv + rn, clip);
+            r[start] = rn;
+            post[v]  = pn;
+            const std::uint8_t h_new = (pn < 0.0f) ? 1u : 0u;
+            if (h_new != hard[v]) {
+                hard[v] = h_new;
+                ++flips_iter;
+                if (track_osc) ++osc[v];
+                if (check_parity) update_parity_on_flip_n(v, csc_ptr, csc_row, check_parity, unsat_checks_io);
+            }
+            continue;
+        }
+
+        for (std::uint32_t d = 0u; d < deg; ++d) {
+            const std::uint32_t e = start + d;
+            q_scratch[d] = fast_clip_n(post[col_idx[e]] - r[e], clip);
+        }
+
+        int prod_sign = (syn[c] & 1u) ? -1 : 1;
+        float min1 = clip;
+        float min2 = clip;
+        std::size_t min1_off = 0u;
+        min12_sign_f32(q_scratch, static_cast<std::size_t>(deg), clip,
+                       prod_sign, min1, min2, min1_off);
+
+        const float scaled_min1 = fast_clip_n(alpha * min1, clip);
+        const float scaled_min2 = fast_clip_n(alpha * min2, clip);
+        const float base_val = (prod_sign < 0) ? -scaled_min1 : scaled_min1;
+        const float m2_val   = (prod_sign < 0) ? -scaled_min2 : scaled_min2;
+
+        for (std::uint32_t d = 0u; d < deg; ++d) {
+            const std::uint32_t e = start + d;
+            const std::uint32_t v = static_cast<std::uint32_t>(col_idx[e]);
+            const float qv = q_scratch[d];
+            const float mag_signed = (static_cast<std::size_t>(d) == min1_off) ? m2_val : base_val;
+            const float rn = (qv < 0.0f) ? -mag_signed : mag_signed;
+            const float pn = fast_clip_n(qv + rn, clip);
+            r[e]    = rn;
+            post[v] = pn;
+            const std::uint8_t h_new = (pn < 0.0f) ? 1u : 0u;
+            if (h_new != hard[v]) {
+                hard[v] = h_new;
+                ++flips_iter;
+                if (track_osc) ++osc[v];
+                if (check_parity) update_parity_on_flip_n(v, csc_ptr, csc_row, check_parity, unsat_checks_io);
+            }
+        }
+    }
+    return flips_iter;
+}
+
+template <typename ColIdx>
+inline std::uint32_t flooding_c2v_scatter_native(
+    std::size_t m,
+    std::size_t n,
+    const std::uint32_t* __restrict row_ptr,
+    const ColIdx*        __restrict col_idx,
+    const std::uint8_t*  __restrict syn,
+    const float*         __restrict prior,
+    const float*         __restrict prev_p,
+    const float*         __restrict gam,
+    float*               __restrict eff_p,
+    const float*         __restrict q,
+    float*               __restrict r,
+    float*               __restrict post,
+    std::uint8_t*        __restrict hard,
+    std::uint8_t*        __restrict prev_h,
+    std::uint32_t*       __restrict osc,
+    std::uint32_t*       __restrict flipped_vars,
+    float                alpha,
+    float                clip,
+    bool                 use_memory,
+    bool                 track_osc) noexcept {
+    if (use_memory) {
+        blend_prior_f32(eff_p, prior, prev_p, gam, n, clip);
+        for (std::size_t v = 0u; v < n; ++v) post[v] = eff_p[v];
+    } else {
+        for (std::size_t v = 0u; v < n; ++v) post[v] = prior[v];
+    }
+
+    for (std::size_t c = 0u; c < m; ++c) {
+        const std::uint32_t start = row_ptr[c];
+        const std::uint32_t end   = row_ptr[c + 1u];
+        const std::uint32_t deg   = end - start;
+        if (deg == 0u) continue;
+        if (deg == 1u) {
+            const float rn = (syn[c] & 1u) ? -clip : clip;
+            r[start] = rn;
+            post[col_idx[start]] += rn;
+            continue;
+        }
+        int prod_sign = (syn[c] & 1u) ? -1 : 1;
+        float min1 = clip;
+        float min2 = clip;
+        std::size_t min1_off = 0u;
+        min12_sign_f32(q + start, static_cast<std::size_t>(deg), clip,
+                       prod_sign, min1, min2, min1_off);
+        const float scaled_min1 = fast_clip_n(alpha * min1, clip);
+        const float scaled_min2 = fast_clip_n(alpha * min2, clip);
+        c2v_write_f32(r + start, q + start, static_cast<std::size_t>(deg),
+                      prod_sign, scaled_min1, scaled_min2, min1_off);
+        for (std::uint32_t d = 0u; d < deg; ++d) {
+            const std::uint32_t e = start + d;
+            post[col_idx[e]] += r[e];
+        }
+    }
+
+    std::uint32_t flips_iter = 0u;
+    for (std::size_t v = 0u; v < n; ++v) {
+        const float acc = post[v];
+        const std::uint8_t h_new = (acc < 0.0f) ? 1u : 0u;
+        if (h_new != prev_h[v]) {
+            flipped_vars[flips_iter++] = static_cast<std::uint32_t>(v);
+            if (track_osc) ++osc[v];
+        }
+        prev_h[v] = h_new;
+        hard[v]   = h_new;
+    }
+    return flips_iter;
+}
+
+template <typename ColIdx>
+inline void flooding_q_update_native(
+    std::size_t nnz,
+    const ColIdx* __restrict col_idx,
+    const float*  __restrict post,
+    const float*  __restrict r,
+    float*        __restrict q,
+    float         clip) noexcept {
+    std::size_t e = 0u;
+#if defined(__aarch64__) || defined(_M_ARM64)
+    const float32x4_t hi = vdupq_n_f32(clip);
+    const float32x4_t lo = vdupq_n_f32(-clip);
+    for (; e + 4u <= nnz; e += 4u) {
+        const float32x4_t vp = {post[col_idx[e + 0u]], post[col_idx[e + 1u]],
+                                post[col_idx[e + 2u]], post[col_idx[e + 3u]]};
+        const float32x4_t vr = vld1q_f32(r + e);
+        const float32x4_t qv = vminq_f32(vmaxq_f32(vsubq_f32(vp, vr), lo), hi);
+        vst1q_f32(q + e, qv);
+    }
+#endif
+    for (; e < nnz; ++e) {
+        q[e] = fast_clip_n(post[col_idx[e]] - r[e], clip);
+    }
+}
+
+} // namespace detail_native
+
+inline std::uint32_t layered_check_iter_f32_u16(
+    std::size_t m,
+    const std::uint32_t* __restrict row_ptr,
+    const std::uint16_t* __restrict col_idx,
+    const std::uint8_t*  __restrict syn,
+    const std::uint32_t* __restrict csc_ptr,
+    const std::uint32_t* __restrict csc_row,
+    float*               __restrict r,
+    float*               __restrict q_scratch,
+    float*               __restrict post,
+    std::uint8_t*        __restrict hard,
+    std::uint32_t*       __restrict osc,
+    std::uint8_t*        __restrict check_parity,
+    std::uint32_t&       unsat_checks_io,
+    float                alpha,
+    float                clip,
+    bool                 track_osc) noexcept {
+    return detail_native::layered_check_iter_native(
+        m, row_ptr, col_idx, syn, csc_ptr, csc_row, r, q_scratch, post, hard, osc,
+        check_parity, unsat_checks_io, alpha, clip, track_osc);
+}
+
+inline std::uint32_t layered_check_iter_f32_u32(
+    std::size_t m,
+    const std::uint32_t* __restrict row_ptr,
+    const std::uint32_t* __restrict col_idx,
+    const std::uint8_t*  __restrict syn,
+    const std::uint32_t* __restrict csc_ptr,
+    const std::uint32_t* __restrict csc_row,
+    float*               __restrict r,
+    float*               __restrict q_scratch,
+    float*               __restrict post,
+    std::uint8_t*        __restrict hard,
+    std::uint32_t*       __restrict osc,
+    std::uint8_t*        __restrict check_parity,
+    std::uint32_t&       unsat_checks_io,
+    float                alpha,
+    float                clip,
+    bool                 track_osc) noexcept {
+    return detail_native::layered_check_iter_native(
+        m, row_ptr, col_idx, syn, csc_ptr, csc_row, r, q_scratch, post, hard, osc,
+        check_parity, unsat_checks_io, alpha, clip, track_osc);
+}
+
+inline std::uint32_t flooding_c2v_scatter_f32_u16(
+    std::size_t m,
+    std::size_t n,
+    const std::uint32_t* __restrict row_ptr,
+    const std::uint16_t* __restrict col_idx,
+    const std::uint8_t*  __restrict syn,
+    const float*         __restrict prior,
+    const float*         __restrict prev_p,
+    const float*         __restrict gam,
+    float*               __restrict eff_p,
+    const float*         __restrict q,
+    float*               __restrict r,
+    float*               __restrict post,
+    std::uint8_t*        __restrict hard,
+    std::uint8_t*        __restrict prev_h,
+    std::uint32_t*       __restrict osc,
+    std::uint32_t*       __restrict flipped_vars,
+    float                alpha,
+    float                clip,
+    bool                 use_memory,
+    bool                 track_osc) noexcept {
+    return detail_native::flooding_c2v_scatter_native(
+        m, n, row_ptr, col_idx, syn, prior, prev_p, gam, eff_p, q, r, post,
+        hard, prev_h, osc, flipped_vars, alpha, clip, use_memory, track_osc);
+}
+
+inline std::uint32_t flooding_c2v_scatter_f32_u32(
+    std::size_t m,
+    std::size_t n,
+    const std::uint32_t* __restrict row_ptr,
+    const std::uint32_t* __restrict col_idx,
+    const std::uint8_t*  __restrict syn,
+    const float*         __restrict prior,
+    const float*         __restrict prev_p,
+    const float*         __restrict gam,
+    float*               __restrict eff_p,
+    const float*         __restrict q,
+    float*               __restrict r,
+    float*               __restrict post,
+    std::uint8_t*        __restrict hard,
+    std::uint8_t*        __restrict prev_h,
+    std::uint32_t*       __restrict osc,
+    std::uint32_t*       __restrict flipped_vars,
+    float                alpha,
+    float                clip,
+    bool                 use_memory,
+    bool                 track_osc) noexcept {
+    return detail_native::flooding_c2v_scatter_native(
+        m, n, row_ptr, col_idx, syn, prior, prev_p, gam, eff_p, q, r, post,
+        hard, prev_h, osc, flipped_vars, alpha, clip, use_memory, track_osc);
+}
+
+inline void flooding_q_update_f32_u16(
+    std::size_t nnz,
+    const std::uint16_t* __restrict col_idx,
+    const float*         __restrict post,
+    const float*         __restrict r,
+    float*               __restrict q,
+    float                clip) noexcept {
+    detail_native::flooding_q_update_native(nnz, col_idx, post, r, q, clip);
+}
+
+inline void flooding_q_update_f32_u32(
+    std::size_t nnz,
+    const std::uint32_t* __restrict col_idx,
+    const float*         __restrict post,
+    const float*         __restrict r,
+    float*               __restrict q,
+    float                clip) noexcept {
+    detail_native::flooding_q_update_native(nnz, col_idx, post, r, q, clip);
 }
 
 #endif // defined(QLDPC_RUNTIME_DISPATCH)

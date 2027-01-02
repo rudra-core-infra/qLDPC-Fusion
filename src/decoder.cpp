@@ -187,6 +187,20 @@ void DecodeWorkspace::allocate(const TannerGraph& graph, const DecoderConfig& cf
     best_syn_hard.assign(n, 0);
     oscillation_count.assign(n, 0);
 
+    // v8.0.0: APEX Core dynamic L1 row scratch (sized to max_check_deg), flipped_vars,
+    // and O(1) incremental check-parity arrays (zero hot-path allocations).
+    std::size_t max_deg_scratch = 16u;
+    const auto csr_rp = graph.csr_row_ptr();
+    for (std::size_t c = 0u; c < m; ++c) {
+        const std::size_t deg = static_cast<std::size_t>(csr_rp[c + 1u] - csr_rp[c]);
+        if (deg > max_deg_scratch) max_deg_scratch = deg;
+    }
+    row_q_scratch.assign(max_deg_scratch, 0.0f);
+    flipped_vars.assign(n, 0u);
+    check_parity.assign(m, std::uint8_t{0});
+    unsat_checks  = 0u;
+    parity_synced = false;
+
     // Stage 3a buffers
     sf_cand.assign(n, 0);
     sf_syn.assign(m, 0);
@@ -442,9 +456,10 @@ MemoryFootprint DecodeWorkspace::memory_footprint(const TannerGraph& graph) cons
     fp.bp_hot_bytes =
         (r_msg.size() + q_msg.size() + prior_f.size() + posterior.size() +
          prev_posterior.size() + best_posterior.size() + eff_prior.size() +
-         gamma.size() + alpha_lut.size()) * sizeof(MsgScalar) +
-        (hard.size() + prev_hard.size() + best_hard.size() + best_syn_hard.size()) * sizeof(Bit) +
-        oscillation_count.size() * sizeof(std::uint32_t);
+         gamma.size() + alpha_lut.size() + row_q_scratch.size()) * sizeof(MsgScalar) +
+        (hard.size() + prev_hard.size() + best_hard.size() + best_syn_hard.size() +
+         check_parity.size()) * sizeof(Bit) +
+        (oscillation_count.size() + flipped_vars.size()) * sizeof(std::uint32_t);
 
     fp.stage0_lut_bytes = s0_table.memory_bytes();
 
@@ -559,6 +574,8 @@ RelayBPDecoder::RelayBPDecoder(const TannerGraph& graph, DecoderConfig config)
     active_prune_enabled_ = !(env_ap && env_ap[0] == '1' && env_ap[1] == '\0');
     const char* env_fc = std::getenv("QLDPC_DISABLE_FAST_CONF_EXIT");
     fast_conf_exit_enabled_ = !(env_fc && env_fc[0] == '1' && env_fc[1] == '\0');
+    const char* env_apex = std::getenv("QLDPC_DISABLE_APEX_BP");
+    apex_bp_enabled_ = !(env_apex && env_apex[0] == '1' && env_apex[1] == '\0');
     tilt_counted_ = false;
     ws_.allocate(graph_, config_);
     if (config_.enable_feed || config_.feed_light_descent) {
@@ -762,6 +779,84 @@ void RelayBPDecoder::apply_stage0_llr_hints(std::span<const Bit> syndrome) noexc
 }
 
 // -----------------------------------------------------------------------------
+// v8.0.0: O(1) Incremental Check-Parity Synchronization Helpers
+// -----------------------------------------------------------------------------
+void RelayBPDecoder::sync_check_parity(std::span<const Bit> syndrome,
+                                       std::span<const Bit> hard) noexcept {
+    const std::size_t m = graph_.num_checks();
+    const std::size_t n = graph_.num_vars();
+    const Bit* __restrict syn = syndrome.data();
+    const Bit* __restrict h   = hard.data();
+    std::uint8_t* __restrict cp = ws_.check_parity.data();
+
+    bool any_one = false;
+    for (std::size_t v = 0u; v < n; ++v) {
+        if (h[v] & 1u) {
+            any_one = true;
+            break;
+        }
+    }
+
+    std::uint32_t unsat = 0u;
+    if (!any_one) {
+        for (std::size_t c = 0u; c < m; ++c) {
+            const std::uint8_t p = static_cast<std::uint8_t>(syn[c] & 1u);
+            cp[c] = p;
+            unsat += p;
+        }
+    } else {
+        const Index* __restrict row_ptr = graph_.csr_row_ptr().data();
+        if (graph_.has_u16_cols()) {
+            const std::uint16_t* __restrict col16 = graph_.csr_col_idx_u16().data();
+            for (std::size_t c = 0u; c < m; ++c) {
+                std::uint8_t p = static_cast<std::uint8_t>(syn[c] & 1u);
+                for (Index e = row_ptr[c]; e < row_ptr[c + 1u]; ++e) {
+                    p ^= static_cast<std::uint8_t>(h[col16[e]] & 1u);
+                }
+                cp[c] = p;
+                unsat += p;
+            }
+        } else {
+            const Index* __restrict col32 = graph_.csr_col_idx().data();
+            for (std::size_t c = 0u; c < m; ++c) {
+                std::uint8_t p = static_cast<std::uint8_t>(syn[c] & 1u);
+                for (Index e = row_ptr[c]; e < row_ptr[c + 1u]; ++e) {
+                    p ^= static_cast<std::uint8_t>(h[col32[e]] & 1u);
+                }
+                cp[c] = p;
+                unsat += p;
+            }
+        }
+    }
+    ws_.unsat_checks  = unsat;
+    ws_.parity_synced = true;
+}
+
+void RelayBPDecoder::apply_flipped_vars_parity(std::uint32_t flipped_count) noexcept {
+    const Index* __restrict csc_ptr = graph_.csc_col_ptr().data();
+    const Index* __restrict csc_row = graph_.csc_row_idx().data();
+    const Index* __restrict flp     = ws_.flipped_vars.data();
+    std::uint8_t* __restrict cp     = ws_.check_parity.data();
+    std::uint32_t unsat = ws_.unsat_checks;
+    for (std::uint32_t i = 0u; i < flipped_count; ++i) {
+        const Index v = flp[i];
+        const Index ck0 = csc_ptr[v];
+        const Index ck1 = csc_ptr[v + 1u];
+        for (Index ck = ck0; ck < ck1; ++ck) {
+            const Index cc = csc_row[ck];
+            const std::uint8_t np = static_cast<std::uint8_t>(cp[cc] ^ 1u);
+            cp[cc] = np;
+            if (np) {
+                ++unsat;
+            } else {
+                --unsat;
+            }
+        }
+    }
+    ws_.unsat_checks = unsat;
+}
+
+// -----------------------------------------------------------------------------
 // Fast-Path Single Check/Var Iteration (Cache-Optimal Float CSR/CSC)
 // -----------------------------------------------------------------------------
 bool RelayBPDecoder::run_dmem_check_var_iter(MsgScalar alpha,
@@ -792,6 +887,45 @@ bool RelayBPDecoder::run_dmem_check_var_iter(MsgScalar alpha,
     Bit*             __restrict prev_h = ws_.prev_hard.data();
     std::uint32_t*   __restrict osc    = ws_.oscillation_count.data();
 
+    const bool track_osc = config_.track_oscillations;
+
+    // v8.0.0 APEX Core: fused runtime-dispatched C2V + CSR scatter-accumulate + O(1) parity.
+    if (apex_bp_enabled_) {
+        if (!ws_.parity_synced) {
+            sync_check_parity(syndrome, ws_.prev_hard);
+        }
+        const std::uint32_t flips_iter = graph_.has_u16_cols()
+            ? simd::flooding_c2v_scatter_f32_u16(
+                  m, n, row_ptr, graph_.csr_col_idx_u16().data(), syn,
+                  prior, prev_p, gam, eff_p, q, r, post,
+                  hard, prev_h, osc, ws_.flipped_vars.data(),
+                  alpha, clip, use_memory, track_osc)
+            : simd::flooding_c2v_scatter_f32_u32(
+                  m, n, row_ptr, col_idx, syn,
+                  prior, prev_p, gam, eff_p, q, r, post,
+                  hard, prev_h, osc, ws_.flipped_vars.data(),
+                  alpha, clip, use_memory, track_osc);
+
+        apply_flipped_vars_parity(flips_iter);
+        flips_this_iter_out = flips_iter;
+        total_flips_io += flips_iter;
+
+        const bool converged = (flips_iter > 0u) && (ws_.unsat_checks == 0u);
+        if (converged && skip_q_update_if_converged) {
+            return true;
+        }
+        if (use_memory) {
+            simd::clamp_f32(prev_p, post, n, clip);
+        }
+        if (graph_.has_u16_cols()) {
+            simd::flooding_q_update_f32_u16(nnz, graph_.csr_col_idx_u16().data(), post, r, q, clip);
+        } else {
+            simd::flooding_q_update_f32_u32(nnz, col_idx, post, r, q, clip);
+        }
+        return converged;
+    }
+
+    // Legacy v7.3.0 fallback (enabled via QLDPC_DISABLE_APEX_BP=1 for A/B benchmarking).
     // 1. Check-to-variable update (sequential scan over flat CSR).
     for (std::size_t c = 0; c < m; ++c) {
         const Index start = row_ptr[c];
@@ -822,7 +956,6 @@ bool RelayBPDecoder::run_dmem_check_var_iter(MsgScalar alpha,
     }
 
     // 2. Variable-node posterior accumulation (sequential CSC) + hard decision.
-    const bool track_osc = config_.track_oscillations;
     std::uint32_t flips_iter = 0;
     for (std::size_t v = 0; v < n; ++v) {
         MsgScalar base = prior[v];
@@ -879,7 +1012,7 @@ bool RelayBPDecoder::run_dmem_check_var_iter(MsgScalar alpha,
 // -----------------------------------------------------------------------------
 // Row-Wise Serial (Layered) Normalized Min-Sum BP Iteration
 // Updates posterior[v] immediately after each check row (~2x faster convergence,
-// single CSR streaming pass, zero q_msg traffic for check degree <= 16).
+// runtime-dispatched full SIMD row sweep + dynamic L1 scratch + O(1) parity).
 // -----------------------------------------------------------------------------
 bool RelayBPDecoder::run_layered_check_iter(MsgScalar alpha,
                                             std::span<const Bit> syndrome,
@@ -900,6 +1033,33 @@ bool RelayBPDecoder::run_layered_check_iter(MsgScalar alpha,
     std::uint32_t* __restrict osc  = ws_.oscillation_count.data();
 
     const bool track_osc = config_.track_oscillations;
+
+    // v8.0.0 APEX Core: runtime-dispatched full layered SIMD kernel + O(1) incremental parity.
+    if (apex_bp_enabled_) {
+        if (!ws_.parity_synced) {
+            sync_check_parity(syndrome, ws_.hard);
+        }
+        const Index* __restrict csc_ptr = graph_.csc_col_ptr().data();
+        const Index* __restrict csc_row = graph_.csc_row_idx().data();
+        const std::uint32_t flips_iter = graph_.has_u16_cols()
+            ? simd::layered_check_iter_f32_u16(
+                  m, row_ptr, graph_.csr_col_idx_u16().data(), syn,
+                  csc_ptr, csc_row, r, ws_.row_q_scratch.data(), post,
+                  hard, osc, ws_.check_parity.data(), ws_.unsat_checks,
+                  alpha, clip, track_osc)
+            : simd::layered_check_iter_f32_u32(
+                  m, row_ptr, col_idx, syn,
+                  csc_ptr, csc_row, r, ws_.row_q_scratch.data(), post,
+                  hard, osc, ws_.check_parity.data(), ws_.unsat_checks,
+                  alpha, clip, track_osc);
+
+        flips_this_iter_out = flips_iter;
+        total_flips_io += flips_iter;
+        if (flips_iter == 0u) return false;
+        return ws_.unsat_checks == 0u;
+    }
+
+    // Legacy v7.3.0 fallback (enabled via QLDPC_DISABLE_APEX_BP=1 for A/B benchmarking).
     std::uint32_t flips_iter = 0;
 
     constexpr Index kStackDeg = 128;
@@ -1054,6 +1214,11 @@ bool RelayBPDecoder::run_stage1_nms(std::span<const Bit> syndrome,
         ws_.best_syn_hard[v]     = h0;
         ws_.oscillation_count[v] = 0u;
     }
+    if (apex_bp_enabled_) {
+        sync_check_parity(syndrome, ws_.hard);
+    } else {
+        ws_.parity_synced = false;
+    }
 
     iters_out = 0;
     flips_out = 0;
@@ -1104,7 +1269,9 @@ bool RelayBPDecoder::run_stage1_nms(std::span<const Bit> syndrome,
             if (stall_lim > 0 && ++no_flip_streak >= stall_lim) break;
         } else {
             no_flip_streak = 0;
-            const std::uint32_t wt = compute_syndrome_weight(ws_.hard, syndrome);
+            const std::uint32_t wt = (apex_bp_enabled_ && ws_.parity_synced)
+                ? ws_.unsat_checks
+                : compute_syndrome_weight(ws_.hard, syndrome);
             if (wt < best_syn_wt_io) {
                 best_syn_wt_io = wt;
                 std::copy_n(ws_.hard.data(), n, ws_.best_syn_hard.data());
@@ -1203,6 +1370,11 @@ bool RelayBPDecoder::try_prior_tilt(std::span<const Bit> syndrome,
         ? (ws_.alpha_lut.size() > 1u ? ws_.alpha_lut.back() : 1.0f)
         : static_cast<MsgScalar>(config_.stage1.fixed_alpha);
 
+    if (apex_bp_enabled_) {
+        sync_check_parity(syndrome, ws_.prev_hard);
+    } else {
+        ws_.parity_synced = false;
+    }
     bool converged = false;
     for (std::uint32_t ti = 1u; ti <= DecodeWorkspace::kPriorTiltMaxIters; ++ti) {
         std::uint32_t flips_iter = 0u;
@@ -1230,6 +1402,11 @@ bool RelayBPDecoder::try_prior_tilt(std::span<const Bit> syndrome,
         std::copy_n(ws_.tilt_prev_hard.data(), n, ws_.hard.data());
         std::copy_n(ws_.tilt_prev_hard.data(), n, ws_.prev_hard.data());
         ws_.rng = rng_snap;
+        if (apex_bp_enabled_) {
+            sync_check_parity(syndrome, ws_.hard);
+        } else {
+            ws_.parity_synced = false;
+        }
         return false;
     }
     return true;
@@ -3307,6 +3484,11 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                     ws_.q_msg[e] = ws_.eff_prior[col_idx[e]];
                 }
             }
+            if (apex_bp_enabled_) {
+                sync_check_parity(syndrome.first(m), rlayered ? ws_.hard : ws_.prev_hard);
+            } else {
+                ws_.parity_synced = false;
+            }
         };
 
         auto run_single_leg = [&](std::uint32_t max_iters,
@@ -3347,7 +3529,9 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                     if (stall_lim > 0 && ++no_flip_streak >= stall_lim) break;
                 } else {
                     no_flip_streak = 0;
-                    const std::uint32_t wt = compute_syndrome_weight(ws_.hard, syndrome.first(m));
+                    const std::uint32_t wt = (apex_bp_enabled_ && ws_.parity_synced)
+                        ? ws_.unsat_checks
+                        : compute_syndrome_weight(ws_.hard, syndrome.first(m));
                     if (wt < m_best_syn_wt_io) {
                         m_best_syn_wt_io = wt;
                         std::copy_n(ws_.hard.data(), n, ws_.best_syn_hard.data());
@@ -4200,6 +4384,11 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                     ws_.q_msg[e] = ws_.eff_prior[col_idx[e]];
                 }
             }
+            if (apex_bp_enabled_) {
+                sync_check_parity(syndrome.first(m), rlayered ? ws_.hard : ws_.prev_hard);
+            } else {
+                ws_.parity_synced = false;
+            }
         };
 
         auto run_leg = [&](std::uint32_t max_iters) noexcept {
@@ -4232,7 +4421,9 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                     if (stall_lim > 0 && ++no_flip_streak >= stall_lim) break;
                 } else {
                     no_flip_streak = 0;
-                    const std::uint32_t wt = compute_syndrome_weight(ws_.hard, syndrome.first(m));
+                    const std::uint32_t wt = (apex_bp_enabled_ && ws_.parity_synced)
+                        ? ws_.unsat_checks
+                        : compute_syndrome_weight(ws_.hard, syndrome.first(m));
                     if (wt < best_syn_wt) {
                         best_syn_wt = wt;
                         std::copy_n(ws_.hard.data(), n, ws_.best_syn_hard.data());
