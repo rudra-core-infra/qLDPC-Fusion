@@ -17,7 +17,7 @@ jobs:
 
       - name: Build libqldpc_fusion.so with runtime ISA dispatch (AVX-512F -> AVX2+FMA -> Scalar)
         run: |
-          QLDPC_RUNTIME_DISPATCH=1 make clean shared
+          QLDPC_RUNTIME_DISPATCH=1 make clean all shared
           echo "Checking GLIBC symbol versions <= 2.28 (integer major.minor)..."
           GLIBC_BAD=$(objdump -T build/libqldpc_fusion.so | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | awk -F'[._]' '{if ($2+0 > 2 || ($2+0 == 2 && $3+0 > 28)) print}')
           if [ -n "$GLIBC_BAD" ]; then
@@ -64,7 +64,7 @@ jobs:
 
       - name: Build libqldpc_fusion.so (native ARM64 NEON)
         run: |
-          make clean shared
+          make clean all shared
           echo "Checking GLIBC symbol versions <= 2.28 (integer major.minor)..."
           GLIBC_BAD=$(objdump -T build/libqldpc_fusion.so | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | awk -F'[._]' '{if ($2+0 > 2 || ($2+0 == 2 && $3+0 > 28)) print}')
           if [ -n "$GLIBC_BAD" ]; then
