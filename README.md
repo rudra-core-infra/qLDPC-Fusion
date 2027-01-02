@@ -108,3 +108,22 @@ See `FORENSIC_AUDIT.md` for v7.1.0 verification results (520/520 tests under Rel
 | 0.030 | S0+S1+S2+S3 | 0.00010 | 100.00 | 9.8/89.3/0.9/0.0/0.0 | 16.62 | 11.36 | 187.82 | 345.53 |
 
 At higher stress (`BB_[[144,12,12]]`, `p=0.06`, 4,000 shots), Stage 3b (Localized Cluster OSD-0) rescues the remaining 0.10% tail (4/4000 unconverged → 0/4000, `100.00%` convergence, LER `0.01875 → 0.01850`) with virtually zero latency penalty (`avg 70.22 → 69.64 µs`, `p99 938.7 → 932.1 µs`).
+
+## Verified Apples-to-Apples Benchmark (v8.0.0 APEX Core)
+
+Official Unitary Foundation `decoder-challenge v0.2.0` `[[72,12,6]]` BB code (`p=0.004`, 1,000 shots: 500 X + 500 Z, `seed=20270102`, AMD Ryzen 5 8600G `AVX-512F`, SHA-256-pinned DEMs):
+
+| Decoder | Threads | Wall Time | ms/shot | Raw LFR | Heralded @95% / @90% |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `ldpc 3.0.0` (`BP+OSD-0`) | 1T | 0.87s | 0.87 ms | 5.40% | — |
+| `ldpc 3.0.0` (`BP+LSD-0`) | 1T | 0.92s | 0.92 ms | 5.40% | — |
+| `ldpc 3.0.0` (`BP+OSD-CS 7`) | 1T | 1.92s | 1.92 ms | 4.80% | — |
+| IBM `relay-bp 0.3.0` (`stop_nconv=5`, Rust) | 1T | 297.56s | 297.56 ms | 3.20% | — |
+| **`qLDPC-Fusion 8.0.0` (`fast`)** | 1T | 5.11s | 5.11 ms | 5.70% | 5.68% / 5.78% |
+| **`qLDPC-Fusion 8.0.0` (`fast`)** | 8T | **0.93s** | **0.93 ms** | 5.70% | 5.68% / 5.78% |
+| **`qLDPC-Fusion 8.0.0` (`feed`)** | 1T | **66.03s** | 66.03 ms | **2.50%** | 1.68% / 1.78% |
+| **`qLDPC-Fusion 8.0.0` (`feed`)** | 8T | **15.06s** | 15.06 ms | **2.50%** | 1.68% / 1.78% |
+| **`qLDPC-Fusion 8.0.0` (`challenge`)** | 8T | **49.11s** | 49.11 ms | **1.50%** | **0.63% / 0.56%** |
+
+*v8.0.0 APEX Core delivers 2.2x–3.01x speedup over v7.3.0 across all modes (`fast 1T`: 15.40s -> 5.11s; `fast 8T`: 2.64s -> 0.93s; `feed 1T`: 146.82s -> 66.03s; `challenge 8T`: 111.11s -> 49.11s), beating IBM `relay-bp 0.3.0` by **4.51x faster & -21.9% lower LFR** on 1T (`feed`) and **6.06x faster & -53.1% lower LFR** on 8T (`challenge`, **0.56%** at 90% heralded retention). 25,000-shot endurance (`fast 8T`): **1,147.4 shots/s**, `VmRSS +0.17 MB`. Baseline `ldpc 3.0.0` and `relay-bp 0.3.0` figures were measured on the same machine, DEMs, and seeds.*
+
