@@ -1,6 +1,7 @@
 #include "qldpc/sliding_window.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -170,6 +171,8 @@ SlidingWindowResult SlidingWindowDecoder::decode(std::span<const Bit> syndrome,
     }
 
     bool all_ok = true;
+    bool any_window_decoded = false;
+    float min_conf = 1e6f;
     for (auto& win_ptr : windows_) {
         Window& win = *win_ptr;
         const std::size_t w_len = win.w_end - win.w_start;
@@ -196,6 +199,12 @@ SlidingWindowResult SlidingWindowDecoder::decode(std::span<const Bit> syndrome,
         }
 
         const DecodeResult wr = win.decoder->decode(win.win_syn, win.prior_llrs, win.win_corr);
+        any_window_decoded = true;
+        if (std::isfinite(wr.confidence_gap) && wr.confidence_gap >= 0.0f) {
+            if (wr.confidence_gap < min_conf) min_conf = wr.confidence_gap;
+        } else {
+            min_conf = 0.0f;
+        }
         ++out.windows_run;
         out.total_iters += wr.total_iters;
         out.total_flips += wr.total_flips;
@@ -241,6 +250,13 @@ SlidingWindowResult SlidingWindowDecoder::decode(std::span<const Bit> syndrome,
         }
     }
     out.converged = all_ok;
+    if (!all_ok) {
+        out.confidence_gap = 0.0f;
+    } else if (!any_window_decoded) {
+        out.confidence_gap = 1e6f;
+    } else {
+        out.confidence_gap = (std::isfinite(min_conf) && min_conf >= 0.0f) ? min_conf : 0.0f;
+    }
     return out;
 }
 

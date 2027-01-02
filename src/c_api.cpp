@@ -90,6 +90,32 @@ DecoderConfig to_cpp_config(const qldpc_config_t* c) noexcept {
     cfg.feed_expand_limit          = (c->feed_expand_limit > 0.0) ? c->feed_expand_limit : 4.2;
     cfg.feed_entropy_limit         = (c->feed_entropy_limit > 0.0) ? c->feed_entropy_limit : 6.5;
     cfg.feed_max_bfs_states        = (c->feed_max_bfs_states > 0u) ? c->feed_max_bfs_states : 192u;
+    if (cfg.enable_feed) {
+        // v7.3.0 conservative adaptive confidence-gated early exit on clean Stage-1 convergence.
+        // Preserves binary compatibility of qldpc_config_t (pure C++ config fields).
+        if (cfg.feed_votes <= 3u && cfg.ensemble_size <= 2u) {
+            // feed preset
+            cfg.fast_conf_max_iters           = 8u;
+            cfg.fast_conf_max_cluster         = 2u;
+            cfg.fast_conf_min_margin          = 6.0;
+            cfg.fast_conf_min_neighbor_margin = 4.0;
+            cfg.fast_cons_min_legs            = 3u;
+        } else if (cfg.feed_votes <= 5u && cfg.ensemble_size <= 4u) {
+            // challenge preset
+            cfg.fast_conf_max_iters           = 6u;
+            cfg.fast_conf_max_cluster         = 2u;
+            cfg.fast_conf_min_margin          = 8.0;
+            cfg.fast_conf_min_neighbor_margin = 5.5;
+            cfg.fast_cons_min_legs            = 5u;
+        } else {
+            // nuclear preset
+            cfg.fast_conf_max_iters           = 4u;
+            cfg.fast_conf_max_cluster         = 1u;
+            cfg.fast_conf_min_margin          = 10.0;
+            cfg.fast_conf_min_neighbor_margin = 7.0;
+            cfg.fast_cons_min_legs            = 8u;
+        }
+    }
     return cfg;
 }
 
@@ -147,6 +173,7 @@ struct qldpc_decoder {
     // Read-only pointers for the currently dispatched batch job.
     const uint8_t* job_det_packed = nullptr;
     uint8_t*       job_obs_packed = nullptr;
+    float*         job_out_conf   = nullptr;
     size_t         job_det_bps    = 0;
     size_t         job_obs_bps    = 0;
 
@@ -225,15 +252,18 @@ struct qldpc_decoder {
                            std::span<const qldpc::Bit> syn,
                            std::span<qldpc::Bit> obs_out,
                            std::span<qldpc::Bit> corr_out,
-                           std::vector<qldpc::Bit>& scratch_corr) const noexcept {
+                           std::vector<qldpc::Bit>& scratch_corr,
+                           float* confidence_out = nullptr) const noexcept {
         if (use_window) {
             const auto wr = wdec->decode(syn, obs_out, corr_out);
+            if (confidence_out) *confidence_out = wr.confidence_gap;
             return wr.converged ? 1 : 0;
         }
 
         const bool need_corr = !corr_out.empty();
         std::span<qldpc::Bit> target_corr = need_corr ? corr_out : std::span<qldpc::Bit>(scratch_corr);
         const auto dr = fdec->decode(syn, prior_llrs, target_corr);
+        if (confidence_out) *confidence_out = dr.confidence_gap;
 
         if (!obs_out.empty() && obs_out.size() >= num_observables) {
             std::fill_n(obs_out.data(), num_observables, qldpc::Bit{0});
@@ -250,13 +280,15 @@ struct qldpc_decoder {
 
     int decode_internal(std::span<const qldpc::Bit> syn,
                         std::span<qldpc::Bit> obs_out,
-                        std::span<qldpc::Bit> corr_out) noexcept {
-        return decode_with_engine(full_dec.get(), win_dec.get(), syn, obs_out, corr_out, corr_buf);
+                        std::span<qldpc::Bit> corr_out,
+                        float* confidence_out = nullptr) noexcept {
+        return decode_with_engine(full_dec.get(), win_dec.get(), syn, obs_out, corr_out, corr_buf, confidence_out);
     }
 
     void run_slot_range(WorkerSlot& slot) const noexcept {
         const size_t obs_bps = job_obs_bps;
         const size_t det_bps = job_det_bps;
+        float* const out_conf = job_out_conf;
         std::span<qldpc::Bit> obs_span = (num_observables > 0)
             ? std::span<qldpc::Bit>(slot.obs_buf)
             : std::span<qldpc::Bit>{};
@@ -269,10 +301,13 @@ struct qldpc_decoder {
             if (use_window) slot.win_dec->reseed(base_seed);
             else slot.full_dec->reseed(base_seed);
 
+            float conf_val = 0.0f;
             const int conv = decode_with_engine(
                 slot.full_dec.get(), slot.win_dec.get(),
-                slot.det_buf, obs_span, {}, slot.corr_buf);
+                slot.det_buf, obs_span, {}, slot.corr_buf,
+                out_conf ? &conf_val : nullptr);
             local_conv += static_cast<size_t>(conv != 0);
+            if (out_conf) out_conf[s] = conf_val;
 
             if (obs_bps > 0) {
                 std::span<uint8_t> o_out(job_obs_packed + s * obs_bps, obs_bps);
@@ -518,7 +553,7 @@ qldpc_config_t qldpc_nuclear_config(void) {
 }
 
 const char* qldpc_version(void) {
-    return "7.2.0";
+    return "7.3.0";
 }
 
 const char* qldpc_simd_isa(void) {
@@ -726,6 +761,40 @@ int qldpc_decode_batch_mt(qldpc_decoder_t* dec,
                           uint8_t* obs_pred_packed_b8,
                           size_t* out_converged_count,
                           int num_threads) {
+    return qldpc_decode_batch_mt_conf(
+        dec, num_shots, det_packed_b8, obs_pred_packed_b8, nullptr, out_converged_count, num_threads);
+}
+
+int qldpc_decode_one_conf(qldpc_decoder_t* dec,
+                          const uint8_t* det_bits_u8,
+                          uint8_t* obs_pred_u8,
+                          int* converged_out,
+                          float* confidence_out) {
+    if (!dec || !det_bits_u8) return -1;
+    if (dec->num_observables > 0 && !obs_pred_u8) return -2;
+
+    std::span<const qldpc::Bit> syn(det_bits_u8, dec->num_detectors);
+    std::span<qldpc::Bit> obs_span = obs_pred_u8
+        ? std::span<qldpc::Bit>(obs_pred_u8, dec->num_observables)
+        : std::span<qldpc::Bit>{};
+
+    if (dec->use_window) dec->win_dec->reseed(dec->base_seed);
+    else dec->full_dec->reseed(dec->base_seed);
+
+    float conf_val = 0.0f;
+    const int conv = dec->decode_internal(syn, obs_span, {}, confidence_out ? &conf_val : nullptr);
+    if (converged_out) *converged_out = conv;
+    if (confidence_out) *confidence_out = conf_val;
+    return 0;
+}
+
+int qldpc_decode_batch_mt_conf(qldpc_decoder_t* dec,
+                               size_t num_shots,
+                               const uint8_t* det_packed_b8,
+                               uint8_t* obs_pred_packed_b8,
+                               float* out_confidence,
+                               size_t* out_converged_count,
+                               int num_threads) {
     if (!dec) return -1;
     if (num_shots > 0 && !det_packed_b8) return -1;
     if (num_shots > 0 && dec->num_observables > 0 && !obs_pred_packed_b8) return -2;
@@ -758,8 +827,11 @@ int qldpc_decode_batch_mt(qldpc_decoder_t* dec,
             if (dec->use_window) dec->win_dec->reseed(dec->base_seed);
             else dec->full_dec->reseed(dec->base_seed);
 
-            const int conv = dec->decode_internal(dec->det_buf, obs_span, {});
+            float conf_val = 0.0f;
+            const int conv = dec->decode_internal(
+                dec->det_buf, obs_span, {}, out_confidence ? &conf_val : nullptr);
             conv_total += static_cast<size_t>(conv != 0);
+            if (out_confidence) out_confidence[s] = conf_val;
             if (obs_bps > 0) {
                 std::span<uint8_t> o_out(obs_pred_packed_b8 + s * obs_bps, obs_bps);
                 qldpc::b8_pack_shot(obs_span, o_out);
@@ -780,6 +852,7 @@ int qldpc_decode_batch_mt(qldpc_decoder_t* dec,
 
     dec->job_det_packed = det_packed_b8;
     dec->job_obs_packed = obs_pred_packed_b8;
+    dec->job_out_conf   = out_confidence;
     dec->job_det_bps    = det_bps;
     dec->job_obs_bps    = obs_bps;
 
@@ -821,8 +894,11 @@ int qldpc_decode_batch_mt(qldpc_decoder_t* dec,
             if (dec->use_window) dec->win_dec->reseed(dec->base_seed);
             else dec->full_dec->reseed(dec->base_seed);
 
-            const int conv = dec->decode_internal(dec->det_buf, obs_span, {});
+            float conf_val = 0.0f;
+            const int conv = dec->decode_internal(
+                dec->det_buf, obs_span, {}, out_confidence ? &conf_val : nullptr);
             conv_total += static_cast<size_t>(conv != 0);
+            if (out_confidence) out_confidence[s] = conf_val;
             if (obs_bps > 0) {
                 std::span<uint8_t> o_out(obs_pred_packed_b8 + s * obs_bps, obs_bps);
                 qldpc::b8_pack_shot(obs_span, o_out);
@@ -834,6 +910,7 @@ int qldpc_decode_batch_mt(qldpc_decoder_t* dec,
         std::unique_lock<std::mutex> lk(dec->pool_mtx);
         dec->done_cv.wait(lk, [&]() { return dec->done_count == dec->active_count; });
     }
+    dec->job_out_conf = nullptr;
     for (size_t h = 0; h < helper_count; ++h) {
         conv_total += dec->worker_slots[h]->conv_count;
     }

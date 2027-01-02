@@ -1,6 +1,6 @@
 """
 Pure-stdlib Python ctypes wrapper for libqldpc_fusion.so implementing the
-Google Stim + Sinter Decoder / CompiledDecoder interface (v7.2.0).
+Google Stim + Sinter Decoder / CompiledDecoder interface (v7.3.0).
 
 Zero runtime dependencies. Includes Ctrl+C-safe chunked batching for
 accuracy/ensemble modes while preserving bit-for-bit determinism across
@@ -8,6 +8,7 @@ thread counts, batch sizes, and chunk sizes.
 """
 from __future__ import annotations
 
+import array
 import ctypes
 import os
 import pathlib
@@ -200,6 +201,26 @@ class _LibHandle:
         ]
         lib.qldpc_decode_batch_unpacked.restype = ctypes.c_int
 
+        lib.qldpc_decode_one_conf.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_float),
+        ]
+        lib.qldpc_decode_one_conf.restype = ctypes.c_int
+
+        lib.qldpc_decode_batch_mt_conf.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.c_int,
+        ]
+        lib.qldpc_decode_batch_mt_conf.restype = ctypes.c_int
+
         cls._cached = lib
         cls._cached_path = p
         return lib
@@ -276,6 +297,22 @@ class QLDPCFusionCompiledDecoder:
         if rc != 0:
             raise RuntimeError(f"qldpc_decode_one failed with code {rc}")
         return bytes(out_arr[: self.num_observables]), bool(conv.value)
+
+    def decode_one_with_confidence(self, det_bits_u8: Sequence[int]) -> Tuple[bytes, bool, float]:
+        """Decode one unpacked shot and return (obs_bytes, converged, confidence_gap_f32)."""
+        if len(det_bits_u8) < self.num_detectors:
+            raise ValueError(f"Expected >= {self.num_detectors} detector bits, got {len(det_bits_u8)}")
+        in_arr = (ctypes.c_uint8 * self.num_detectors)(*det_bits_u8[: self.num_detectors])
+        out_arr = (ctypes.c_uint8 * max(1, self.num_observables))()
+        conv = ctypes.c_int(0)
+        conf = ctypes.c_float(0.0)
+        obs_ptr = out_arr if self.num_observables > 0 else None
+        rc = self._lib.qldpc_decode_one_conf(
+            self._handle, in_arr, obs_ptr, ctypes.byref(conv), ctypes.byref(conf)
+        )
+        if rc != 0:
+            raise RuntimeError(f"qldpc_decode_one_conf failed with code {rc}")
+        return bytes(out_arr[: self.num_observables]), bool(conv.value), float(conf.value)
 
     def decode_shots_bit_packed(
         self,
@@ -369,6 +406,119 @@ class QLDPCFusionCompiledDecoder:
 
         self.last_converged_count = total_conv
         return bytes(out_buf[:out_len])
+
+    def decode_shots_with_confidence(
+        self,
+        bit_packed_detection_event_data: Any,
+        num_threads: Optional[int] = None,
+        chunk_size: Optional[int] = None,
+    ) -> Tuple[Any, Any]:
+        """
+        Decode bit-packed detection events and return (predictions_uint8, confidence_float32).
+
+        When numpy is installed and input is a numpy.ndarray, returns
+        (ndarray[uint8, (shots, obs_bytes)], ndarray[float32, (shots,)]).
+        In pure-stdlib mode, returns (bytes, array.array('f')).
+        """
+        n_threads = self._num_threads if num_threads is None else int(num_threads)
+        if not (0 <= n_threads <= 0x7FFFFFFF):
+            raise ValueError(f"num_threads must be in [0, 2147483647], got {n_threads}")
+        c_size = self._chunk_size if chunk_size is None else int(chunk_size)
+
+        try:
+            import numpy as np  # type: ignore
+
+            has_np = True
+        except ImportError:
+            np = None
+            has_np = False
+
+        if has_np and isinstance(bit_packed_detection_event_data, np.ndarray):
+            arr = np.ascontiguousarray(bit_packed_detection_event_data, dtype=np.uint8)
+            if arr.ndim != 2 or arr.shape[1] != self.det_bytes_per_shot:
+                raise ValueError(
+                    f"Expected shape (shots, {self.det_bytes_per_shot}), got {arr.shape}"
+                )
+            num_shots = int(arr.shape[0])
+            out = np.zeros((num_shots, self.obs_bytes_per_shot), dtype=np.uint8)
+            conf = np.zeros((num_shots,), dtype=np.float32)
+            total_conv = 0
+            step = c_size if (c_size > 0 and num_shots > c_size) else max(1, num_shots)
+            for start in range(0, num_shots, step):
+                end = min(num_shots, start + step)
+                n_sub = end - start
+                conv_cnt = ctypes.c_size_t(0)
+                in_ptr = arr[start:end].ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+                out_ptr = (
+                    out[start:end].ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+                    if self.obs_bytes_per_shot > 0
+                    else None
+                )
+                conf_ptr = conf[start:end].ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+                rc = self._lib.qldpc_decode_batch_mt_conf(
+                    self._handle,
+                    n_sub,
+                    in_ptr,
+                    out_ptr,
+                    conf_ptr,
+                    ctypes.byref(conv_cnt),
+                    n_threads,
+                )
+                if rc != 0:
+                    raise RuntimeError(f"qldpc_decode_batch_mt_conf failed with code {rc}")
+                total_conv += int(conv_cnt.value)
+            self.last_converged_count = total_conv
+            return out, conf
+
+        # Pure-stdlib bytes / bytearray fallback (no numpy required).
+        raw = bytes(bit_packed_detection_event_data)
+        if len(raw) == 0:
+            self.last_converged_count = 0
+            return b"", array.array("f")
+        if self.det_bytes_per_shot == 0:
+            raise ValueError("Decoder has 0 detector bytes per shot")
+        if len(raw) % self.det_bytes_per_shot != 0:
+            raise ValueError(
+                f"Buffer length {len(raw)} not divisible by det_bytes_per_shot={self.det_bytes_per_shot}"
+            )
+        num_shots = len(raw) // self.det_bytes_per_shot
+
+        in_buf = (ctypes.c_uint8 * len(raw)).from_buffer_copy(raw)
+        out_len = num_shots * self.obs_bytes_per_shot
+        out_buf = (ctypes.c_uint8 * max(1, out_len))()
+        conf_buf = (ctypes.c_float * max(1, num_shots))()
+        total_conv = 0
+        step = c_size if (c_size > 0 and num_shots > c_size) else num_shots
+        for start in range(0, num_shots, step):
+            end = min(num_shots, start + step)
+            n_sub = end - start
+            in_off = start * self.det_bytes_per_shot
+            out_off = start * self.obs_bytes_per_shot
+            in_ptr = ctypes.cast(ctypes.byref(in_buf, in_off), ctypes.POINTER(ctypes.c_uint8))
+            out_ptr = (
+                ctypes.cast(ctypes.byref(out_buf, out_off), ctypes.POINTER(ctypes.c_uint8))
+                if self.obs_bytes_per_shot > 0
+                else None
+            )
+            conf_ptr = ctypes.cast(ctypes.byref(conf_buf, start * ctypes.sizeof(ctypes.c_float)), ctypes.POINTER(ctypes.c_float))
+            conv_cnt = ctypes.c_size_t(0)
+            rc = self._lib.qldpc_decode_batch_mt_conf(
+                self._handle,
+                n_sub,
+                in_ptr,
+                out_ptr,
+                conf_ptr,
+                ctypes.byref(conv_cnt),
+                n_threads,
+            )
+            if rc != 0:
+                raise RuntimeError(f"qldpc_decode_batch_mt_conf failed with code {rc}")
+            total_conv += int(conv_cnt.value)
+
+        self.last_converged_count = total_conv
+        conf_arr = array.array("f")
+        conf_arr.frombytes(ctypes.string_at(conf_buf, num_shots * ctypes.sizeof(ctypes.c_float)))
+        return bytes(out_buf[:out_len]), conf_arr
 
 
 class QLDPCFusionSinterDecoder:

@@ -25,6 +25,7 @@ struct SlidingWindowResult {
     std::uint32_t stage3c_hits    = 0;
     std::uint32_t feed_hits       = 0;
     std::uint32_t max_cluster_sz  = 0;
+    float         confidence_gap  = 0.0f;
 };
 
 // Zero-allocation overlapping detector-time Sliding-Window decoder built on top

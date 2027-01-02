@@ -73,22 +73,22 @@ typedef struct qldpc_config {
     uint64_t seed;                   /* deterministic RNG seed */
 } qldpc_config_t;
 
-/* Return default v7.2.0 fast configuration (enable_feed=0, 0 B FEED overhead). */
+/* Return default v7.3.0 fast configuration (enable_feed=0, 0 B FEED overhead). */
 QLDPC_API qldpc_config_t qldpc_default_config(void);
 
-/* Return v7.2.0 feed preset (PanDEMonium-FEED: ens=2, race=4, sets=20, v=3, Flooding, OSD-CS=4, Beam-A*=16). */
+/* Return v7.3.0 feed preset (PanDEMonium-FEED: ens=2, race=4, sets=20, v=3, Flooding, OSD-CS=4, Beam-A*=16). */
 QLDPC_API qldpc_config_t qldpc_feed_config(void);
 
-/* Return v7.2.0 realtime preset (Flooding ens=2, race=5, conf-gate 2/4.0, coset LSE, feed_light_descent=1, A*=16). */
+/* Return v7.3.0 realtime preset (Flooding ens=2, race=5, conf-gate 2/4.0, coset LSE, feed_light_descent=1, A*=16). */
 QLDPC_API qldpc_config_t qldpc_realtime_config(void);
 
-/* Return v7.2.0 challenge preset (exact v5.0.0 challenge PanDEMonium + FEED Stages 2-4, v=5, OSD-CS=4, Beam-A*=16). */
+/* Return v7.3.0 challenge preset (exact v5.0.0 challenge PanDEMonium + FEED Stages 2-4, v=5, OSD-CS=4, Beam-A*=16). */
 QLDPC_API qldpc_config_t qldpc_challenge_config(void);
 
-/* Return v7.2.0 nuclear preset (exact v5.0.0 nuclear PanDEMonium + FEED Stages 2-4, v=7, OSD-CS=7, Beam-A*=32). */
+/* Return v7.3.0 nuclear preset (exact v5.0.0 nuclear PanDEMonium + FEED Stages 2-4, v=7, OSD-CS=7, Beam-A*=32). */
 QLDPC_API qldpc_config_t qldpc_nuclear_config(void);
 
-/* Return library version string ("7.2.0"). */
+/* Return library version string ("7.3.0"). */
 QLDPC_API const char* qldpc_version(void);
 
 /* Return active SIMD ISA string ("AVX-512F", "AVX2+FMA", "NEON", or "Scalar"). */
@@ -199,6 +199,32 @@ QLDPC_API int qldpc_decode_batch_unpacked(
     const uint8_t* det_bits_u8,
     uint8_t* obs_pred_u8,
     size_t* out_converged_count);
+
+/*
+ * v7.3.0 non-breaking API: zero-allocation single-shot decode also returning
+ * calibrated finite non-negative float32 logical gap / decoder confidence.
+ * confidence_out may be NULL.
+ */
+QLDPC_API int qldpc_decode_one_conf(
+    qldpc_decoder_t* dec,
+    const uint8_t* det_bits_u8,
+    uint8_t* obs_pred_u8,
+    int* converged_out,
+    float* confidence_out);
+
+/*
+ * v7.3.0 non-breaking API: lock-free multi-core Stim `.b8` batch decode also
+ * writing per-shot finite non-negative float32 confidence scores.
+ * out_confidence (size >= num_shots) may be NULL.
+ */
+QLDPC_API int qldpc_decode_batch_mt_conf(
+    qldpc_decoder_t* dec,
+    size_t num_shots,
+    const uint8_t* det_packed_b8,
+    uint8_t* obs_pred_packed_b8,
+    float* out_confidence,
+    size_t* out_converged_count,
+    int num_threads);
 
 #ifdef __cplusplus
 } /* extern "C" */

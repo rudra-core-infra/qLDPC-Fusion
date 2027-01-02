@@ -228,9 +228,9 @@ struct DecodeWorkspace {
     AlignedVector<std::uint8_t>   tilt_flips;
     AlignedVector<Bit>            tilt_prev_hard;
 
-    // v7.2.0 Phase B: Active-Syndrome 2-hop subgraph pruning workspace
+    // v7.3.0: Active-Syndrome 2-hop subgraph pruning workspace
     // (allocated ONLY when num_vars >= kActivePruneMinVars; 0 bytes on smaller codes).
-    static constexpr std::size_t   kActivePruneMinVars  = 32768u;
+    static constexpr std::size_t   kActivePruneMinVars  = 12000u;
     static constexpr std::uint32_t kActivePruneMaxIters = 12u;
     std::vector<std::uint32_t>    active_check_stamp;
     std::vector<std::uint32_t>    active_var_stamp;
@@ -367,6 +367,17 @@ private:
                               std::uint32_t& max_cluster_wt_out,
                               double& min_margin_out) noexcept;
 
+    bool eval_fast_conf_gate(std::span<const Bit> sol,
+                             std::span<const MsgScalar> post,
+                             std::uint32_t& max_cluster_wt_out,
+                             double& min_margin_out,
+                             double& min_neighbor_margin_out) noexcept;
+
+    float compute_support_confidence_gap(std::span<const Bit> sol,
+                                         std::span<const MsgScalar> post) const noexcept;
+
+    static float sanitize_confidence(double g) noexcept;
+
     template <typename EmitFn>
     void run_stage3c_residual_beam_astar(std::span<const Bit> raw_syndrome,
                                          std::span<const double> true_prior_d,
@@ -391,10 +402,12 @@ private:
     // v7.0.0: Offline S_DEM^(3)/S_DEM^(4) + Zobrist plan (empty when !enable_feed && !feed_light_descent).
     FeedPlan           feed_plan_{};
 
-    // v7.2.0 Phase B: cached A/B toggles (read once at init from environment).
-    bool               prior_tilt_enabled_   = true;
-    bool               active_prune_enabled_ = true;
-    bool               tilt_counted_         = false;
+    // v7.3.0: cached A/B toggles (read once at init from environment).
+    // PriorTilt is opt-in via QLDPC_ENABLE_PRIORTILT=1 (default OFF).
+    bool               prior_tilt_enabled_     = false;
+    bool               active_prune_enabled_   = true;
+    bool               fast_conf_exit_enabled_ = true;
+    bool               tilt_counted_           = false;
 
     DecodeWorkspace    ws_;
 };

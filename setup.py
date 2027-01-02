@@ -112,7 +112,7 @@ class BuildPyWithNativeLib(_build_py):
 
 setup(
     name="qldpc-fusion",
-    version="7.2.0",
+    version="7.3.0",
     package_dir={"": "python"},
     packages=["qldpc_fusion"],
     package_data={"qldpc_fusion": ["*.so"]},

@@ -116,6 +116,14 @@ struct DecoderConfig {
     double        feed_expand_limit      = 4.2;    // Stage-4 BFS expansion cap: E <= E_l + 4.2
     double        feed_entropy_limit     = 6.5;    // Stage-4 entropy accumulation cap: E <= E_l + 6.5
     std::uint32_t feed_max_bfs_states    = 192;    // Stage-4 max bounded best-first states per competitive class
+    // v7.3.0: Adaptive Confidence-Gated Early Exit for FEED presets (0 = disabled).
+    std::uint32_t fast_conf_max_iters           = 0;
+    std::uint32_t fast_conf_max_cluster         = 0;
+    double        fast_conf_min_margin          = 0.0;
+    double        fast_conf_min_neighbor_margin = 0.0;
+    // v7.3.0: Unanimous Multi-Leg Consensus Early Exit (0 = disabled; max_energy 0 = auto scale-aware cap).
+    std::uint32_t fast_cons_min_legs            = 0;
+    double        fast_cons_max_energy          = 0.0;
 };
 
 struct DecodeResult {
@@ -157,6 +165,8 @@ struct DecodeResult {
     double        feed_best_free_energy     = std::numeric_limits<double>::infinity();
     std::uint32_t feed_w3_stabs             = 0;
     std::uint32_t feed_w4_stabs             = 0;
+    // v7.3.0: Native calibrated logical gap / decoder confidence (arXiv:2612.31036).
+    float         confidence_gap            = 0.0f;
 };
 
 struct ConfidenceInterval {

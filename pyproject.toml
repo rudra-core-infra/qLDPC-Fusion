@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qldpc-fusion"
-version = "7.2.0"
+version = "7.3.0"
 description = "Zero-dependency C++20 PanDEMonium-FEED & 4-stage hybrid fusion qLDPC / circuit-level DEM decoder with Stim/Sinter integration."
 readme = "README.md"
 requires-python = ">=3.9"

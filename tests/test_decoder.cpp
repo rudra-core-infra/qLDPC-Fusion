@@ -708,7 +708,7 @@ void test_b8_roundtrip_and_errors() {
 void test_c_api_and_batch_zero_alloc() {
     std::cout << "Running test_c_api_and_batch_zero_alloc...\n";
 
-    check(std::strcmp(qldpc_version(), "7.2.0") == 0, "qldpc_version() returns 7.2.0");
+    check(std::strcmp(qldpc_version(), "7.3.0") == 0, "qldpc_version() returns 7.3.0");
 
     // 1. Error handling across C ABI boundary (no exceptions escape)
     char err_buf[256] = {};
@@ -1021,7 +1021,7 @@ void test_dem_hardening_edge_cases() {
 }
 
 void test_mt_batch_determinism_and_zero_alloc() {
-    check(std::strcmp(qldpc_version(), "7.2.0") == 0, "qldpc_version() reports 7.2.0");
+    check(std::strcmp(qldpc_version(), "7.3.0") == 0, "qldpc_version() reports 7.3.0");
     check(qldpc_simd_isa() != nullptr && std::strlen(qldpc_simd_isa()) > 0, "qldpc_simd_isa() non-empty");
 
     const StimDEM dem = StimDEM::load_file("data/rotated_surface_d5_r5.dem");
@@ -3360,14 +3360,15 @@ void test_v720_prior_tilt_and_active_prune() {
         cfg.stage3.enabled      = true;
         cfg.stage3.enable_cluster_osd = true;
 
-        // Small code must NOT allocate active-syndrome pruning buffers (0 bytes for n < 32768).
+        // Small code must NOT allocate active-syndrome pruning buffers (0 bytes for n < 12000).
         unsetenv("QLDPC_DISABLE_PRIORTILT");
         unsetenv("QLDPC_DISABLE_ACTIVE_PRUNE");
+        EnvRestore pt_on_guard("QLDPC_ENABLE_PRIORTILT", "1");
         RelayBPDecoder dec_on(tg, cfg);
         check(dec_on.workspace().active_var_stamp.empty() &&
               dec_on.workspace().active_check_stamp.empty() &&
               dec_on.workspace().active_post.empty(),
-              "v7.2.0 Phase B: active-prune workspace allocates 0 bytes when num_vars < 32768");
+              "v7.2.0 Phase B: active-prune workspace allocates 0 bytes when num_vars < 12000");
         check(dec_on.workspace().tilt_flips.size() == n &&
               dec_on.workspace().tilt_prev_hard.size() == n,
               "v7.2.0 Phase B: PriorTilt flip counters pre-allocated cleanly");
@@ -3609,6 +3610,495 @@ void test_v720_prior_tilt_and_active_prune() {
     }
 }
 
+void test_v730_speed_and_confidence() {
+    std::cout << "\n[Test] v7.3.0 Adaptive Early Exit + 12k Pruning + Opt-In PriorTilt + Confidence API\n";
+
+    struct EnvRestore {
+        const char* name;
+        EnvRestore(const char* n, const char* v) : name(n) {
+            if (v) setenv(name, v, 1);
+            else unsetenv(name);
+        }
+        ~EnvRestore() { unsetenv(name); }
+    };
+
+    // 1. Adaptive confidence-gated early exit on FEED/Challenge/Nuclear presets.
+    {
+        const StimDEM dem = StimDEM::load_file("data/rotated_surface_d5_r5.dem");
+        const std::size_t n = dem.num_mechanisms;
+        const std::size_t m = dem.num_detectors;
+
+        std::vector<Index> obs_ptr(n + 1u, 0u);
+        for (std::size_t j = 0u; j < n; ++j) {
+            std::size_t cnt = 0u;
+            for (std::size_t r = 0u; r < dem.num_observables; ++r) {
+                if (dem.l.at(r, j) & 1u) ++cnt;
+            }
+            obs_ptr[j + 1u] = static_cast<Index>(obs_ptr[j] + cnt);
+        }
+        std::vector<Index> obs_idx;
+        obs_idx.reserve(obs_ptr[n]);
+        for (std::size_t j = 0u; j < n; ++j) {
+            for (std::size_t r = 0u; r < dem.num_observables; ++r) {
+                if (dem.l.at(r, j) & 1u) obs_idx.push_back(static_cast<Index>(r));
+            }
+        }
+
+        // Single clean mechanism with strong high-confidence LLR.
+        Index clean_mech = 0u;
+        Scalar best_p = -1.0;
+        for (std::size_t j = 0u; j < n; ++j) {
+            const auto deg = dem.h.csc_col_ptr()[j + 1u] - dem.h.csc_col_ptr()[j];
+            if (deg >= 2u && dem.prior_llrs[j] > best_p) {
+                best_p = dem.prior_llrs[j];
+                clean_mech = static_cast<Index>(j);
+            }
+        }
+        std::vector<Bit> err(n, Bit{0}), syn(m, Bit{0}), corr(n, Bit{0}), zero_syn(m, Bit{0});
+        err[clean_mech] = Bit{1};
+        dem.h.compute_syndrome(err, syn);
+
+        // Very clean synthetic priors (high LLR margin across flipped support AND neighbors: 20 - 14 = 6 >= 5.5).
+        std::vector<Scalar> strong_priors(n, 20.0);
+        strong_priors[clean_mech] = 14.0;
+        // Boundary-ambiguous priors (neighbor margin 14 - 11 = 3.0 < 4.0) MUST NOT short-circuit.
+        std::vector<Scalar> ambig_nb_priors(n, 14.0);
+        ambig_nb_priors[clean_mech] = 11.0;
+
+        auto make_feed_cfg = [](bool is_challenge) {
+            DecoderConfig cfg{};
+            cfg.stage0.enabled                 = true;
+            cfg.stage1.schedule                = BPSchedule::Flooding;
+            cfg.stage1.adaptive_alpha          = false;
+            cfg.stage1.fixed_alpha             = 1.0;
+            cfg.relay.enabled                  = true;
+            cfg.relay.schedule                 = BPSchedule::Flooding;
+            cfg.relay.adaptive_alpha           = false;
+            cfg.relay.fixed_alpha              = 1.0;
+            cfg.relay.adaptive_budget          = false;
+            cfg.relay.pre_iter                 = 20u;
+            cfg.relay.num_sets                 = is_challenge ? 30u : 20u;
+            cfg.relay.set_max_iter             = 25u;
+            cfg.accuracy_mode                  = true;
+            cfg.ensemble_size                  = is_challenge ? 4u : 2u;
+            cfg.race_slice_legs                = 4u;
+            cfg.coset_marginalization          = true;
+            cfg.enable_feed                    = true;
+            cfg.feed_votes                     = is_challenge ? 5u : 3u;
+            cfg.fast_conf_max_iters            = is_challenge ? 6u : 8u;
+            cfg.fast_conf_max_cluster          = 2u;
+            cfg.fast_conf_min_margin           = is_challenge ? 8.0 : 6.0;
+            cfg.fast_conf_min_neighbor_margin  = is_challenge ? 5.5 : 4.0;
+            cfg.relay.seed                     = 0x73000001ULL;
+            return cfg;
+        };
+
+        unsetenv("QLDPC_DISABLE_FAST_CONF_EXIT");
+        for (int cid = 0; cid < 2; ++cid) {
+            const DecoderConfig cfg = make_feed_cfg(cid == 1);
+            RelayBPDecoder dec(dem.h, cfg);
+            dec.set_observable_csr(dem.num_observables, obs_ptr, obs_idx);
+
+            // Zero-syndrome trivial shot must return confidence_gap == 1e6f.
+            const DecodeResult rz = dec.decode(zero_syn, strong_priors, corr);
+            check(rz.converged && rz.confidence_gap == 1e6f,
+                  "v7.3.0: zero-syndrome trivial shot returns confidence_gap == 1e6f");
+
+            // Warmup then zero-alloc check on clean shot -> adaptive early exit fires.
+            (void)dec.decode(syn, strong_priors, corr);
+            g_alloc_count.store(0, std::memory_order_relaxed);
+            g_track_allocs.store(true, std::memory_order_relaxed);
+            const DecodeResult rc = dec.decode(syn, strong_priors, corr);
+            g_track_allocs.store(false, std::memory_order_relaxed);
+            check(g_alloc_count.load() == 0u,
+                  "v7.3.0: adaptive fast-conf early exit performs zero heap allocations");
+            check(rc.converged && rc.confidence_short_circuited && rc.stage == DecodeStage::Stage1 &&
+                  rc.ensemble_members_run == 1u && dem.h.satisfies_syndrome(corr, syn),
+                  "v7.3.0: adaptive fast-conf exit short-circuits clean shot with exact H * e == s");
+            check(std::isfinite(rc.confidence_gap) && rc.confidence_gap > 0.0f,
+                  "v7.3.0: adaptive fast-conf exit yields finite positive confidence_gap");
+
+            // Low neighbor margin (3.0 < 4.0) MUST NOT short-circuit.
+            const DecodeResult rnb = dec.decode(syn, ambig_nb_priors, corr);
+            check(rnb.converged && !rnb.confidence_short_circuited && dem.h.satisfies_syndrome(corr, syn),
+                  "v7.3.0: fast-conf gate blocks early exit when neighbor margin is weak");
+        }
+
+        // Toggle OFF via QLDPC_DISABLE_FAST_CONF_EXIT=1 must disable early exit.
+        {
+            EnvRestore guard("QLDPC_DISABLE_FAST_CONF_EXIT", "1");
+            const DecoderConfig cfg = make_feed_cfg(false);
+            RelayBPDecoder dec_off(dem.h, cfg);
+            dec_off.set_observable_csr(dem.num_observables, obs_ptr, obs_idx);
+            const DecodeResult ro = dec_off.decode(syn, strong_priors, corr);
+            check(ro.converged && !ro.confidence_short_circuited && dem.h.satisfies_syndrome(corr, syn),
+                  "v7.3.0: QLDPC_DISABLE_FAST_CONF_EXIT=1 bypasses fast-conf early exit");
+            check(std::isfinite(ro.confidence_gap) && ro.confidence_gap >= 0.0f,
+                  "v7.3.0: disabled fast-conf exit yields finite non-negative confidence_gap");
+        }
+
+        // Verify SlidingWindowDecoder propagates confidence_gap cleanly.
+        {
+            DecoderConfig sw_cfg{};
+            SlidingWindowDecoder sw(dem, 20u, 10u, sw_cfg);
+            std::vector<Bit> obs_sw(dem.num_observables, Bit{0});
+            const auto wz = sw.decode(zero_syn, obs_sw);
+            check(wz.converged && wz.confidence_gap == 1e6f,
+                  "v7.3.0: SlidingWindow zero-syndrome returns confidence_gap == 1e6f");
+            const auto wr = sw.decode(syn, obs_sw);
+            check(wr.converged && std::isfinite(wr.confidence_gap) && wr.confidence_gap >= 0.0f,
+                  "v7.3.0: SlidingWindow noisy shot returns finite non-negative confidence_gap");
+        }
+    }
+
+    // 2. Active-syndrome 2-hop pruning fires at EXACT lowered threshold num_vars == 12000.
+    {
+        constexpr std::size_t kBlocks = 375u;
+        constexpr std::size_t kBlockVars = 32u;
+        constexpr std::size_t kBlockChecks = 16u;
+        constexpr std::size_t kVars = kBlocks * kBlockVars;     // 12000 (exact v7.3.0 gate)
+        constexpr std::size_t kChecks = kBlocks * kBlockChecks; // 6000
+        static_assert(kVars == 12000u);
+
+        std::vector<std::pair<Index, Index>> edges;
+        edges.reserve(kChecks * 3u);
+        for (std::size_t b = 0u; b < kBlocks; ++b) {
+            const Index cb = static_cast<Index>(b * kBlockChecks);
+            const Index vb = static_cast<Index>(b * kBlockVars);
+            for (Index c = 0u; c < static_cast<Index>(kBlockChecks); ++c) {
+                edges.emplace_back(cb + c, vb + c);
+                edges.emplace_back(cb + c, vb + ((c + 1u) % static_cast<Index>(kBlockChecks)));
+                edges.emplace_back(cb + c, vb + static_cast<Index>(kBlockChecks) + c);
+            }
+        }
+        const TannerGraph tg12k = TannerGraph::from_edges(kChecks, kVars, edges);
+        std::vector<Scalar> priors(kVars, RelayBPDecoder::prob_to_llr(0.01));
+        std::vector<Bit> err(kVars, Bit{0}), syn(kChecks, Bit{0}), corr(kVars, Bit{0});
+        err[16u] = Bit{1};
+        err[32u * 120u + 20u] = Bit{1};
+        err[32u * 300u + 25u] = Bit{1};
+        tg12k.compute_syndrome(err, syn);
+
+        DecoderConfig cfg{};
+        cfg.stage1.schedule = BPSchedule::Layered;
+        cfg.stage1.max_iter = 40u;
+        cfg.relay.enabled   = true;
+        unsetenv("QLDPC_DISABLE_ACTIVE_PRUNE");
+        RelayBPDecoder dec12k(tg12k, cfg);
+        check(dec12k.workspace().active_var_stamp.size() == kVars &&
+              dec12k.workspace().active_check_stamp.size() == kChecks,
+              "v7.3.0: active-prune workspace allocated at exact threshold num_vars == 12000");
+
+        (void)dec12k.decode(syn, priors, corr);
+        g_alloc_count.store(0, std::memory_order_relaxed);
+        g_track_allocs.store(true, std::memory_order_relaxed);
+        const DecodeResult r12k = dec12k.decode(syn, priors, corr);
+        g_track_allocs.store(false, std::memory_order_relaxed);
+        check(g_alloc_count.load() == 0u,
+              "v7.3.0: 12k active-prune decode performs zero heap allocations");
+        check(r12k.converged && r12k.stage == DecodeStage::Stage1 && r12k.stage1_iters <= 12u,
+              "v7.3.0: 12k active-prune converges within <=12 local iterations");
+        check(tg12k.satisfies_syndrome(corr, syn) && std::isfinite(r12k.confidence_gap) && r12k.confidence_gap >= 0.0f,
+              "v7.3.0: 12k active-prune satisfies full-graph H * e == s with valid confidence");
+
+        // Just below threshold (11999) must allocate 0 bytes for active-prune buffers.
+        std::vector<std::pair<Index, Index>> edges_sub;
+        edges_sub.reserve(16u);
+        for (Index c = 0u; c < 16u; ++c) edges_sub.emplace_back(c, c);
+        const TannerGraph tg_sub = TannerGraph::from_edges(16u, 11999u, edges_sub);
+        RelayBPDecoder dec_sub(tg_sub, cfg);
+        check(dec_sub.workspace().active_var_stamp.empty(),
+              "v7.3.0: active-prune workspace stays 0 bytes when num_vars == 11999");
+    }
+
+    // 3. PriorTilt opt-in toggle (default OFF; QLDPC_ENABLE_PRIORTILT=1 enables it).
+    {
+        const CSSCode bb72 = CSSCode::make_bb_72_12_6();
+        const TannerGraph& tg = bb72.hx;
+        const std::size_t n = tg.num_vars();
+        const std::size_t m = tg.num_checks();
+        std::vector<Scalar> priors(n, RelayBPDecoder::prob_to_llr(0.05));
+        std::vector<Bit> err(n, Bit{0}), syn(m, Bit{0}), c_def(n, Bit{0}), c_en(n, Bit{0});
+        err[1] = Bit{1}; err[7] = Bit{1}; err[19] = Bit{1}; err[35] = Bit{1};
+        tg.compute_syndrome(err, syn);
+
+        DecoderConfig cfg{};
+        cfg.stage1.schedule = BPSchedule::Flooding;
+        cfg.stage1.max_iter = 10u;
+        cfg.relay.enabled   = true;
+        cfg.relay.schedule  = BPSchedule::Flooding;
+        cfg.relay.num_sets  = 30u;
+
+        unsetenv("QLDPC_ENABLE_PRIORTILT");
+        unsetenv("QLDPC_DISABLE_PRIORTILT");
+        RelayBPDecoder dec_def(tg, cfg);
+        const DecodeResult rd = dec_def.decode(syn, priors, c_def);
+        check(rd.converged && tg.satisfies_syndrome(c_def, syn),
+              "v7.3.0: PriorTilt default-OFF decodes cleanly with exact H * e == s");
+
+        {
+            EnvRestore en_guard("QLDPC_ENABLE_PRIORTILT", "1");
+            RelayBPDecoder dec_en(tg, cfg);
+            const DecodeResult re = dec_en.decode(syn, priors, c_en);
+            check(re.converged && tg.satisfies_syndrome(c_en, syn),
+                  "v7.3.0: QLDPC_ENABLE_PRIORTILT=1 decodes cleanly with exact H * e == s");
+        }
+    }
+
+    // 4. Non-breaking C ABI: qldpc_decode_one_conf & qldpc_decode_batch_mt_conf determinism & invariants.
+    {
+        unsetenv("QLDPC_DISABLE_FAST_CONF_EXIT");
+        const StimDEM dem = StimDEM::load_file("data/rotated_surface_d5_r5.dem");
+        constexpr std::size_t kShots = 64u;
+        B8Table dets_b8, obs_gt;
+        B8Table::sample_dem_to_b8(dem, kShots, 0x730C0FFEE1234567ULL, dets_b8, obs_gt);
+
+        const std::size_t d_stride = dets_b8.bytes_per_shot;
+        const std::size_t o_stride = std::max<std::size_t>(1u, (dem.num_observables + 7u) / 8u);
+        std::vector<std::uint8_t> dets_rev(dets_b8.data.size(), 0u);
+        for (std::size_t s = 0u; s < kShots; ++s) {
+            std::copy_n(dets_b8.data.data() + (kShots - 1u - s) * d_stride,
+                        d_stride,
+                        dets_rev.data() + s * d_stride);
+        }
+
+        for (int preset_id = 0; preset_id < 3; ++preset_id) {
+            qldpc_config_t cfg = (preset_id == 0) ? qldpc_feed_config()
+                               : (preset_id == 1) ? qldpc_challenge_config()
+                                                  : qldpc_nuclear_config();
+            const std::string tag = (preset_id == 0) ? "feed"
+                                  : (preset_id == 1) ? "challenge"
+                                                     : "nuclear";
+            char err_buf[256] = {};
+            qldpc_decoder_t* dec = qldpc_create_from_dem_file("data/rotated_surface_d5_r5.dem", &cfg, err_buf, sizeof(err_buf));
+            check(dec != nullptr, ("v7.3.0 C ABI (" + tag + "): decoder created").c_str());
+            if (!dec) continue;
+
+            // Single-shot zero-syndrome confidence check via qldpc_decode_one_conf.
+            std::vector<std::uint8_t> zdet(dem.num_detectors, 0u);
+            std::vector<std::uint8_t> zobs(std::max<std::size_t>(1u, dem.num_observables), 0u);
+            int zconv = 0;
+            float zconf = -1.0f;
+            check(qldpc_decode_one_conf(dec, zdet.data(), zobs.data(), &zconv, &zconf) == 0 &&
+                  zconv == 1 && zconf == 1e6f,
+                  ("v7.3.0 C ABI (" + tag + "): qldpc_decode_one_conf zero-syn returns 1e6f").c_str());
+            check(qldpc_decode_one_conf(dec, zdet.data(), zobs.data(), &zconv, nullptr) == 0 && zconv == 1,
+                  ("v7.3.0 C ABI (" + tag + "): qldpc_decode_one_conf accepts NULL confidence_out").c_str());
+
+            std::vector<std::uint8_t> o1(kShots * o_stride, 0u), o4(kShots * o_stride, 0u);
+            std::vector<std::uint8_t> o8(kShots * o_stride, 0u), orev(kShots * o_stride, 0u), ochk(kShots * o_stride, 0u);
+            std::vector<float> g1(kShots, -1.0f), g4(kShots, -1.0f);
+            std::vector<float> g8(kShots, -1.0f), grev(kShots, -1.0f), gchk(kShots, -1.0f);
+            size_t c1 = 0, c4 = 0, c8 = 0, cr = 0, cc = 0;
+
+            check(qldpc_decode_batch_mt_conf(dec, kShots, dets_b8.data.data(), o1.data(), g1.data(), &c1, 1) == 0,
+                  "v7.3.0 C ABI: 1T batch_mt_conf ok");
+            check(qldpc_decode_batch_mt_conf(dec, kShots, dets_b8.data.data(), o4.data(), g4.data(), &c4, 4) == 0,
+                  "v7.3.0 C ABI: 4T batch_mt_conf ok");
+            check(qldpc_decode_batch_mt_conf(dec, kShots, dets_b8.data.data(), o8.data(), g8.data(), &c8, 8) == 0,
+                  "v7.3.0 C ABI: 8T batch_mt_conf ok");
+            check(qldpc_decode_batch_mt_conf(dec, kShots, dets_rev.data(), orev.data(), grev.data(), &cr, 4) == 0,
+                  "v7.3.0 C ABI: reversed batch_mt_conf ok");
+
+            for (std::size_t off = 0u; off < kShots; off += 13u) {
+                const std::size_t len = std::min<std::size_t>(13u, kShots - off);
+                size_t cl = 0;
+                check(qldpc_decode_batch_mt_conf(dec,
+                                                 len,
+                                                 dets_b8.data.data() + off * d_stride,
+                                                 ochk.data() + off * o_stride,
+                                                 gchk.data() + off,
+                                                 &cl,
+                                                 2) == 0,
+                      "v7.3.0 C ABI: chunked batch_mt_conf ok");
+                cc += cl;
+            }
+
+            std::vector<std::uint8_t> ounrev(kShots * o_stride, 0u);
+            std::vector<float> gunrev(kShots, -1.0f);
+            for (std::size_t s = 0u; s < kShots; ++s) {
+                std::copy_n(orev.data() + (kShots - 1u - s) * o_stride, o_stride, ounrev.data() + s * o_stride);
+                gunrev[s] = grev[kShots - 1u - s];
+            }
+
+            bool all_finite_nonneg = true;
+            for (float g : g1) {
+                if (!std::isfinite(g) || g < 0.0f) all_finite_nonneg = false;
+            }
+            check(all_finite_nonneg,
+                  ("v7.3.0 C ABI (" + tag + "): all confidence scores finite and >= 0").c_str());
+            check(c1 == kShots && c4 == kShots && c8 == kShots && cr == kShots && cc == kShots,
+                  ("v7.3.0 C ABI (" + tag + "): 100% convergence across 1T/4T/8T/rev/chunked").c_str());
+            check(o1 == o4 && o1 == o8 && o1 == ounrev && o1 == ochk,
+                  ("v7.3.0 C ABI (" + tag + "): bit-exact predictions 1T==4T==8T==rev==chunked").c_str());
+            check(g1 == g4 && g1 == g8 && g1 == gunrev && g1 == gchk,
+                  ("v7.3.0 C ABI (" + tag + "): bit-exact confidences 1T==4T==8T==rev==chunked").c_str());
+
+            qldpc_destroy(dec);
+        }
+    }
+
+    // 5. Bug 1 & Bug 2 real-world qLDPC regressions:
+    //    - Unanimous K-leg consensus early exit on degenerate BB 72-12-6 (skips remaining legs & Beam-A*).
+    //    - Unanimous single-coset confidence >= 25.0 (never poisoned by weight-6 degeneracy),
+    //      monotonic in energy (lighter error > heavier error), strictly above competing-coset shots.
+    {
+        unsetenv("QLDPC_DISABLE_FAST_CONF_EXIT");
+        const CSSCode bb72 = CSSCode::make_bb_72_12_6();
+        const TannerGraph& tg = bb72.hx;
+        const std::size_t n = tg.num_vars();
+        const std::size_t m = tg.num_checks();
+
+        std::vector<Index> obs_ptr(n + 1u, 0u);
+        for (std::size_t j = 0u; j < n; ++j) {
+            std::size_t cnt = 0u;
+            for (std::size_t r = 0u; r < bb72.num_logicals; ++r) {
+                if (bb72.lx.at(r, j) & 1u) ++cnt;
+            }
+            obs_ptr[j + 1u] = static_cast<Index>(obs_ptr[j] + cnt);
+        }
+        std::vector<Index> obs_idx;
+        obs_idx.reserve(obs_ptr[n]);
+        for (std::size_t j = 0u; j < n; ++j) {
+            for (std::size_t r = 0u; r < bb72.num_logicals; ++r) {
+                if (bb72.lx.at(r, j) & 1u) obs_idx.push_back(static_cast<Index>(r));
+            }
+        }
+
+        const Scalar p_bb = 0.004;
+        std::vector<Scalar> priors_bb(n, RelayBPDecoder::prob_to_llr(p_bb));
+        std::vector<Bit> err1(n, Bit{0}), syn1(m, Bit{0});
+        std::vector<Bit> err2(n, Bit{0}), syn2(m, Bit{0});
+        std::vector<Bit> corr(n, Bit{0}), corr_off(n, Bit{0});
+        err1[3] = Bit{1};
+        tg.compute_syndrome(err1, syn1);
+        err2[3] = Bit{1};
+        err2[19] = Bit{1};
+        err2[41] = Bit{1};
+        tg.compute_syndrome(err2, syn2);
+
+        auto make_bb_cfg = [](std::uint32_t k_legs, std::uint32_t slice_legs) {
+            DecoderConfig cfg{};
+            cfg.stage0.enabled         = true;
+            cfg.stage1.schedule        = BPSchedule::Flooding;
+            cfg.stage1.adaptive_alpha  = false;
+            cfg.stage1.fixed_alpha     = 1.0;
+            cfg.relay.enabled          = true;
+            cfg.relay.schedule         = BPSchedule::Flooding;
+            cfg.relay.adaptive_alpha   = false;
+            cfg.relay.fixed_alpha      = 1.0;
+            cfg.relay.adaptive_budget  = false;
+            cfg.relay.pre_iter         = 25u;
+            cfg.relay.num_sets         = 40u;
+            cfg.relay.set_max_iter     = 30u;
+            cfg.relay.stop_nconv       = 10u;
+            cfg.accuracy_mode          = true;
+            cfg.ensemble_size          = 4u;
+            cfg.race_slice_legs        = slice_legs;
+            cfg.coset_marginalization  = true;
+            cfg.consensus_early_stop   = 0u; // Isolate new unanimous K-leg gate.
+            cfg.enable_feed            = true;
+            cfg.feed_votes             = 10u;
+            cfg.stage3.astar_beam_width = 16u;
+            cfg.fast_cons_min_legs     = k_legs;
+            cfg.fast_cons_max_energy   = 0.0; // Auto scale-aware cap.
+            cfg.relay.seed             = 0x730BB72ULL;
+            return cfg;
+        };
+
+        // 5a. Interleaved race path: K=5 unanimous exit fires early, zero alloc, skips recomb & Beam-A*.
+        DecodeResult r1{};
+        DecodeResult r2{};
+        {
+            RelayBPDecoder dec(tg, make_bb_cfg(5u, 5u));
+            dec.set_observable_csr(bb72.num_logicals, obs_ptr, obs_idx);
+            (void)dec.decode(syn1, priors_bb, corr);
+
+            g_alloc_count.store(0, std::memory_order_relaxed);
+            g_track_allocs.store(true, std::memory_order_relaxed);
+            r1 = dec.decode(syn1, priors_bb, corr);
+            g_track_allocs.store(false, std::memory_order_relaxed);
+            check(g_alloc_count.load() == 0u,
+                  "v7.3.0 Bug1: unanimous K-leg consensus early exit performs zero heap allocations");
+            check(r1.converged && r1.consensus_stopped && !r1.astar_triggered &&
+                  r1.feed_recomb_added == 0u && tg.satisfies_syndrome(corr, syn1),
+                  "v7.3.0 Bug1: BB72 K=5 unanimous exit stops early, skips recomb & Beam-A*, exact H*e==s");
+            check(std::isfinite(r1.confidence_gap) && r1.confidence_gap >= 25.0f && r1.confidence_gap <= 1e5f,
+                  "v7.3.0 Bug2: BB72 unanimous single-coset confidence >= 25.0 (never poisoned by degeneracy)");
+
+            r2 = dec.decode(syn2, priors_bb, corr);
+            check(r2.converged && r2.feed_classes_found == 1u &&
+                  std::isfinite(r2.confidence_gap) && r2.confidence_gap >= 25.0f &&
+                  r2.confidence_gap < r1.confidence_gap,
+                  "v7.3.0 Bug2: heavier unanimous error scores strictly lower than lighter unanimous error");
+
+            // Energy guard must block K=5 early exit when fast_cons_max_energy < best_energy.
+            DecoderConfig cfg_low_e = make_bb_cfg(5u, 5u);
+            cfg_low_e.fast_cons_max_energy = 1.0;
+            RelayBPDecoder dec_low_e(tg, cfg_low_e);
+            dec_low_e.set_observable_csr(bb72.num_logicals, obs_ptr, obs_idx);
+            const DecodeResult r_low_e = dec_low_e.decode(syn2, priors_bb, corr);
+            check(r_low_e.converged && r_low_e.relay_legs_run > r2.relay_legs_run &&
+                  r_low_e.solutions_found > r2.solutions_found && tg.satisfies_syndrome(corr, syn2),
+                  "v7.3.0 Bug1: fast_cons_max_energy guard blocks early exit on heavy error");
+        }
+
+        // 5b. Sequential ensemble path (race_slice_legs == 0) also fires K-leg unanimous early exit.
+        {
+            RelayBPDecoder dec_seq(tg, make_bb_cfg(5u, 0u));
+            dec_seq.set_observable_csr(bb72.num_logicals, obs_ptr, obs_idx);
+            const DecodeResult rs = dec_seq.decode(syn1, priors_bb, corr);
+            check(rs.converged && rs.consensus_stopped && !rs.astar_triggered &&
+                  rs.confidence_gap >= 25.0f && tg.satisfies_syndrome(corr, syn1),
+                  "v7.3.0 Bug1/2: sequential ensemble path triggers unanimous K-leg exit & conf >= 25.0");
+        }
+
+        // 5c. QLDPC_DISABLE_FAST_CONF_EXIT=1 disables unanimous early exit (runs full legs) while preserving conf >= 25.0.
+        {
+            EnvRestore guard("QLDPC_DISABLE_FAST_CONF_EXIT", "1");
+            RelayBPDecoder dec_off(tg, make_bb_cfg(5u, 5u));
+            dec_off.set_observable_csr(bb72.num_logicals, obs_ptr, obs_idx);
+            const DecodeResult ro = dec_off.decode(syn1, priors_bb, corr_off);
+            check(ro.converged && ro.relay_legs_run > r1.relay_legs_run &&
+                  ro.total_iters > r1.total_iters && ro.solutions_found >= 10u &&
+                  tg.satisfies_syndrome(corr_off, syn1),
+                  "v7.3.0 Bug1: QLDPC_DISABLE_FAST_CONF_EXIT=1 disables unanimous early exit (A/B legs verified)");
+            check(std::isfinite(ro.confidence_gap) && ro.confidence_gap >= 25.0f,
+                  "v7.3.0 Bug2: disabled early exit still returns calibrated unanimous confidence >= 25.0");
+        }
+
+        // 5d. Competing-coset ambiguous shot (two equal-energy logical classes on distance-4 repetition code)
+        //     must run full Beam-A* fallback and yield confidence_gap < 25.0 (strictly below unanimous shots).
+        {
+            std::vector<std::pair<Index, Index>> rep_edges = {
+                {0u, 0u}, {0u, 1u},
+                {1u, 1u}, {1u, 2u},
+                {2u, 2u}, {2u, 3u},
+            };
+            const TannerGraph rep = TannerGraph::from_edges(3u, 4u, rep_edges);
+            // Observable Z_0 flips parity of bit 0 -> separates {0,1} from {2,3}.
+            std::vector<Index> rep_obs_ptr = {0u, 1u, 1u, 1u, 1u};
+            std::vector<Index> rep_obs_idx = {0u};
+            std::vector<Scalar> rep_priors(4u, RelayBPDecoder::prob_to_llr(0.05));
+            std::vector<Bit> rep_syn = {Bit{0}, Bit{1}, Bit{0}}; // Two exact weight-2 solutions: {0,1} (obs=1) & {2,3} (obs=0)
+            std::vector<Bit> rep_corr(4u, Bit{0});
+
+            DecoderConfig rcfg = make_bb_cfg(3u, 4u);
+            rcfg.stage0.enabled = false;
+            RelayBPDecoder dec_rep(rep, rcfg);
+            dec_rep.set_observable_csr(1u, rep_obs_ptr, rep_obs_idx);
+            const DecodeResult rr = dec_rep.decode(rep_syn, rep_priors, rep_corr);
+            check(rr.converged && rep.satisfies_syndrome(rep_corr, rep_syn),
+                  "v7.3.0 Bug2: ambiguous distance-4 repetition code converges with exact H*e==s");
+            if (rr.feed_classes_found >= 2u) {
+                check(rr.astar_triggered && rr.confidence_gap >= 0.0f &&
+                      rr.confidence_gap < 25.0f && rr.confidence_gap < r2.confidence_gap,
+                      "v7.3.0 Bug1/2: competing-coset shot runs Beam-A* and yields conf < 25.0");
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -3652,6 +4142,7 @@ int main() {
     test_f20_b8_nonzero_bytes_for_zero_bits_rejected();
     test_f22_stage0_fp64_best_weight();
     test_v720_prior_tilt_and_active_prune();
+    test_v730_speed_and_confidence();
 
     std::cout << "\nUnit tests complete: " << g_passed << " passed, " << g_failed << " failed.\n";
     return (g_failed == 0) ? 0 : 1;

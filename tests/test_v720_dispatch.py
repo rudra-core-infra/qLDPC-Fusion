@@ -147,7 +147,7 @@ def _check_cli_fast_mode_order_invariance(dets_b8: pathlib.Path, td: pathlib.Pat
             text=True,
         )
         rep = json.loads(proc.stdout[proc.stdout.find("{") :])
-        assert rep["version"] == "7.2.0", f"Unexpected CLI version: {rep['version']}"
+        assert rep["version"] == "7.3.0", f"Unexpected CLI version: {rep['version']}"
 
     obs_stride = (NUM_OBS + 7) // 8
     fwd_bytes = fwd_out.read_bytes()
@@ -191,7 +191,7 @@ def main() -> int:
         assert dets_b8.exists()
 
         auto_res = _run_worker(None, dets_b8, td / "auto")
-        assert auto_res["version"] == "7.2.0"
+        assert auto_res["version"] == "7.3.0"
         auto_isa = auto_res["isa"]
         assert auto_isa in {"AVX-512F", "AVX2+FMA", "NEON", "Scalar"}, f"Unexpected auto ISA: {auto_isa}"
         print(f"[INFO] Auto-detected SIMD ISA: {auto_isa} (version={auto_res['version']})")
@@ -202,7 +202,7 @@ def main() -> int:
         checks += 1
 
         scalar_res = _run_worker("scalar", dets_b8, td / "scalar")
-        assert scalar_res["version"] == "7.2.0"
+        assert scalar_res["version"] == "7.3.0"
         assert scalar_res["isa"] == "Scalar", f"Expected Scalar, got {scalar_res['isa']}"
         checks += 2
 
@@ -210,7 +210,7 @@ def main() -> int:
 
         # Request AVX2 (falls back cleanly to Scalar if CPU lacks AVX2+FMA).
         avx2_res = _run_worker("avx2", dets_b8, td / "avx2")
-        assert avx2_res["version"] == "7.2.0"
+        assert avx2_res["version"] == "7.3.0"
         if auto_isa in {"AVX-512F", "AVX2+FMA"}:
             assert avx2_res["isa"] == "AVX2+FMA", f"Expected AVX2+FMA on {auto_isa} host, got {avx2_res['isa']}"
         else:
@@ -220,7 +220,7 @@ def main() -> int:
 
         # Request AVX-512F (falls back cleanly to AVX2+FMA or Scalar if CPU lacks AVX-512F).
         avx512_res = _run_worker("avx512f", dets_b8, td / "avx512f")
-        assert avx512_res["version"] == "7.2.0"
+        assert avx512_res["version"] == "7.3.0"
         assert avx512_res["isa"] == auto_isa, (
             f"Expected avx512f request to resolve to {auto_isa}, got {avx512_res['isa']}"
         )

@@ -386,7 +386,7 @@ void DecodeWorkspace::allocate(const TannerGraph& graph, const DecoderConfig& cf
     tilt_flips.assign(n, std::uint8_t{0});
     tilt_prev_hard.assign(n, Bit{0});
 
-    // v7.2.0 Phase B: Active-Syndrome 2-hop subgraph pruning (0 bytes for n < 32768).
+    // v7.3.0: Active-Syndrome 2-hop subgraph pruning (0 bytes for n < 12000).
     active_stamp_epoch  = 0u;
     active_parity_epoch = 0u;
     if (n >= kActivePruneMinVars && m > 0u) {
@@ -551,10 +551,14 @@ RelayBPDecoder::RelayBPDecoder(const TannerGraph& graph, DecoderConfig config)
         config_.ensemble_delta = 0.0;
     }
     base_seed_ = config_.relay.seed;
-    const char* env_pt = std::getenv("QLDPC_DISABLE_PRIORTILT");
-    prior_tilt_enabled_ = !(env_pt && env_pt[0] == '1' && env_pt[1] == '\0');
+    const char* env_pt_en  = std::getenv("QLDPC_ENABLE_PRIORTILT");
+    const char* env_pt_dis = std::getenv("QLDPC_DISABLE_PRIORTILT");
+    prior_tilt_enabled_ = (env_pt_en && env_pt_en[0] == '1' && env_pt_en[1] == '\0') &&
+                          !(env_pt_dis && env_pt_dis[0] == '1' && env_pt_dis[1] == '\0');
     const char* env_ap = std::getenv("QLDPC_DISABLE_ACTIVE_PRUNE");
     active_prune_enabled_ = !(env_ap && env_ap[0] == '1' && env_ap[1] == '\0');
+    const char* env_fc = std::getenv("QLDPC_DISABLE_FAST_CONF_EXIT");
+    fast_conf_exit_enabled_ = !(env_fc && env_fc[0] == '1' && env_fc[1] == '\0');
     tilt_counted_ = false;
     ws_.allocate(graph_, config_);
     if (config_.enable_feed || config_.feed_light_descent) {
@@ -1232,7 +1236,7 @@ bool RelayBPDecoder::try_prior_tilt(std::span<const Bit> syndrome,
 }
 
 // -----------------------------------------------------------------------------
-// v7.2.0 Phase B: Active-Syndrome 2-Hop Subgraph Pruning (num_vars >= 32768)
+// v7.3.0: Active-Syndrome 2-Hop Subgraph Pruning (num_vars >= 12000)
 // Strictly O(active) epoch-stamped expansion + <=12 local layered NMS iters +
 // exact full-graph syndrome check (H * e == s with e[inactive] = 0).
 // -----------------------------------------------------------------------------
@@ -2175,6 +2179,13 @@ bool RelayBPDecoder::eval_confidence_gate(std::span<const Bit> sol,
     const Index* __restrict csc_ptr = graph_.csc_col_ptr().data();
     const Index* __restrict csc_row = graph_.csc_row_idx().data();
 
+    // Clear any stale active-check flags left behind by a prior shot's Stage-3b lazy cleanup.
+    for (const Index c : ws_.active_check_list) {
+        ws_.check_active[c]    = 0u;
+        ws_.dsu_parent[c]      = c;
+        ws_.dsu_rank[c]        = 0u;
+        ws_.comp_var_counts[c] = 0u;
+    }
     ws_.used_var_list.clear();
     ws_.active_check_list.clear();
 
@@ -2241,6 +2252,132 @@ bool RelayBPDecoder::eval_confidence_gate(std::span<const Bit> sol,
     min_margin_out     = std::isfinite(min_margin) ? min_margin : 0.0;
     return (max_cl <= config_.confidence_max_cluster) &&
            (min_margin_out >= config_.confidence_min_margin);
+}
+
+// -----------------------------------------------------------------------------
+// v7.3.0 Calibrated Confidence Helpers & Adaptive Fast-Exit Gate (ZERO ALLOC)
+// -----------------------------------------------------------------------------
+float RelayBPDecoder::sanitize_confidence(double g) noexcept {
+    if (!std::isfinite(g) || g < 0.0) return 0.0f;
+    if (g > 1e6) return 1e6f;
+    return static_cast<float>(g);
+}
+
+float RelayBPDecoder::compute_support_confidence_gap(std::span<const Bit> sol,
+                                                     std::span<const MsgScalar> post) const noexcept {
+    const std::size_t n = std::min<std::size_t>(sol.size(), post.size());
+    bool any_flip = false;
+    double min_mg = std::numeric_limits<double>::infinity();
+    for (std::size_t v = 0u; v < n; ++v) {
+        if (sol[v] & 1u) {
+            any_flip = true;
+            const double mg = std::fabs(static_cast<double>(post[v]));
+            if (!std::isfinite(mg)) return 0.0f;
+            if (mg < min_mg) min_mg = mg;
+        }
+    }
+    if (!any_flip) {
+        return sanitize_confidence(config_.stage1.llr_clip);
+    }
+    return sanitize_confidence(min_mg);
+}
+
+bool RelayBPDecoder::eval_fast_conf_gate(std::span<const Bit> sol,
+                                         std::span<const MsgScalar> post,
+                                         std::uint32_t& max_cluster_wt_out,
+                                         double& min_margin_out,
+                                         double& min_neighbor_margin_out) noexcept {
+    const std::size_t n = graph_.num_vars();
+    const Index* __restrict row_ptr = graph_.csr_row_ptr().data();
+    const Index* __restrict col_idx = graph_.csr_col_idx().data();
+    const Index* __restrict csc_ptr = graph_.csc_col_ptr().data();
+    const Index* __restrict csc_row = graph_.csc_row_idx().data();
+
+    // Clear any stale active-check flags left behind by a prior shot's Stage-3b lazy cleanup.
+    for (const Index c : ws_.active_check_list) {
+        ws_.check_active[c]    = 0u;
+        ws_.dsu_parent[c]      = c;
+        ws_.dsu_rank[c]        = 0u;
+        ws_.comp_var_counts[c] = 0u;
+    }
+    ws_.used_var_list.clear();
+    ws_.active_check_list.clear();
+
+    double min_mg = std::numeric_limits<double>::infinity();
+    double min_nb = std::numeric_limits<double>::infinity();
+    for (std::size_t v = 0u; v < n; ++v) {
+        if (sol[v] & 1u) {
+            ws_.used_var_list.push_back(static_cast<Index>(v));
+            const double mg = std::fabs(static_cast<double>(post[v]));
+            if (mg < min_mg) min_mg = mg;
+            if (mg < min_nb) min_nb = mg;
+        }
+    }
+
+    if (ws_.used_var_list.empty()) {
+        const double clip_val = static_cast<double>(config_.stage1.llr_clip);
+        max_cluster_wt_out      = 0u;
+        min_margin_out          = clip_val;
+        min_neighbor_margin_out = clip_val;
+        return true;
+    }
+
+    // Connected components of flipped support + min |post| across all incident check neighbors.
+    for (const Index v : ws_.used_var_list) {
+        const Index beg = csc_ptr[v];
+        const Index end = csc_ptr[v + 1u];
+        if (beg == end) continue;
+        const Index first_c = csc_row[beg];
+        for (Index k = beg; k < end; ++k) {
+            const Index c = csc_row[k];
+            if (ws_.check_active[c] == 0u) {
+                ws_.check_active[c]    = 1u;
+                ws_.dsu_parent[c]      = c;
+                ws_.dsu_rank[c]        = 0u;
+                ws_.comp_var_counts[c] = 0u;
+                ws_.active_check_list.push_back(c);
+                const Index r_beg = row_ptr[c];
+                const Index r_end = row_ptr[c + 1u];
+                for (Index e = r_beg; e < r_end; ++e) {
+                    const Index u = col_idx[e];
+                    const double mg_u = std::fabs(static_cast<double>(post[u]));
+                    if (mg_u < min_nb) min_nb = mg_u;
+                }
+            }
+            if (c != first_c) {
+                dsu_unite(first_c, c);
+            }
+        }
+    }
+
+    std::uint32_t max_cl = 0u;
+    for (const Index v : ws_.used_var_list) {
+        const Index beg = csc_ptr[v];
+        const Index end = csc_ptr[v + 1u];
+        if (beg == end) {
+            if (1u > max_cl) max_cl = 1u;
+        } else {
+            const Index root = dsu_find(csc_row[beg]);
+            const std::uint32_t cnt = ++ws_.comp_var_counts[root];
+            if (cnt > max_cl) max_cl = cnt;
+        }
+    }
+
+    for (const Index c : ws_.active_check_list) {
+        ws_.check_active[c]    = 0u;
+        ws_.dsu_parent[c]      = c;
+        ws_.dsu_rank[c]        = 0u;
+        ws_.comp_var_counts[c] = 0u;
+    }
+    ws_.active_check_list.clear();
+    ws_.used_var_list.clear();
+
+    max_cluster_wt_out      = max_cl;
+    min_margin_out          = std::isfinite(min_mg) ? min_mg : 0.0;
+    min_neighbor_margin_out = std::isfinite(min_nb) ? min_nb : 0.0;
+    return (max_cl <= config_.fast_conf_max_cluster) &&
+           (min_margin_out >= config_.fast_conf_min_margin) &&
+           (min_neighbor_margin_out >= config_.fast_conf_min_neighbor_margin);
 }
 
 // -----------------------------------------------------------------------------
@@ -2600,6 +2737,7 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
         res.best_log_z             = 0.0;
         res.ensemble_members_run   = 0u;
         res.consensus_stopped      = false;
+        res.confidence_gap         = 1e6f;
         return res;
     }
 
@@ -2722,17 +2860,21 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
     auto pick_winning_coset = [&](std::span<Bit> out_corr,
                                   double& win_log_z_out,
                                   double& win_best_w_out,
+                                  double& win_gap_out,
                                   DecodeStage& win_stage_out,
                                   std::uint32_t& win_member_out) noexcept -> bool {
         const std::uint32_t gen = ws_.coset_gen;
         bool found = false;
-        double best_lz = -std::numeric_limits<double>::infinity();
-        double best_w  = std::numeric_limits<double>::infinity();
+        std::uint32_t found_cnt = 0u;
+        double best_lz   = -std::numeric_limits<double>::infinity();
+        double second_lz = -std::numeric_limits<double>::infinity();
+        double best_w    = std::numeric_limits<double>::infinity();
         std::uint32_t best_rep = 0u;
         DecodeStage best_st = DecodeStage::None;
         std::uint32_t best_mem = 0u;
         for (const auto& ent : ws_.coset_table) {
             if (ent.gen != gen) continue;
+            ++found_cnt;
             const bool better =
                 !found ||
                 (ent.log_z > best_lz + 1e-12) ||
@@ -2740,12 +2882,15 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                  (ent.best_w < best_w - 1e-12 ||
                   (std::fabs(ent.best_w - best_w) <= 1e-12 && ent.rep_slot < best_rep)));
             if (better) {
+                if (found) second_lz = std::max(second_lz, best_lz);
                 found    = true;
                 best_lz  = ent.log_z;
                 best_w   = ent.best_w;
                 best_rep = ent.rep_slot;
                 best_st  = ent.best_stage;
                 best_mem = ent.best_member;
+            } else if (ent.log_z > second_lz) {
+                second_lz = ent.log_z;
             }
         }
         if (found) {
@@ -2755,6 +2900,11 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
             win_best_w_out = best_w;
             win_stage_out  = best_st;
             win_member_out = best_mem;
+            if (found_cnt >= 2u && std::isfinite(best_lz) && std::isfinite(second_lz)) {
+                win_gap_out = std::max(0.0, best_lz - second_lz);
+            } else {
+                win_gap_out = -1.0;
+            }
         }
         return found;
     };
@@ -2854,12 +3004,22 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
         return std::span<const Bit>(fws.run_cand.data(), n);
     };
 
+    auto unanimous_confidence = [](std::uint32_t conv_legs, double min_energy) noexcept -> float {
+        const double e = std::isfinite(min_energy) ? min_energy : 0.0;
+        const double raw = 100.0 + 10.0 * std::log1p(static_cast<double>(conv_legs)) - e;
+        return sanitize_confidence(std::clamp(raw, 25.0, 1e5));
+    };
+
     auto feed_finalize = [&](std::uint32_t members_exec,
-                             std::uint32_t num_cosets_in) noexcept -> bool {
+                             std::uint32_t num_cosets_in,
+                             std::uint32_t conv_legs_in,
+                             bool skip_recomb) noexcept -> bool {
         res.feed_runs_executed = members_exec;
         // Stage 3: Disjoint-Fragment Candidate Recombination across lowered pool C.
-        res.feed_recomb_added = feed_disjoint_recombine(
-            graph_, feed_plan_, fws, num_obs_, obs_ptr_, obs_idx_, ws_.orig_prior_d, 12u);
+        res.feed_recomb_added = skip_recomb
+            ? 0u
+            : feed_disjoint_recombine(
+                  graph_, feed_plan_, fws, num_obs_, obs_ptr_, obs_idx_, ws_.orig_prior_d, 12u);
         res.feed_pool_size     = fws.pool_count;
         res.feed_classes_found = fws.class_count;
         // Stage 4: Low-Temperature Free Energy Selector (F_l = E_l - S_l).
@@ -2883,6 +3043,26 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
             res.best_weight  = cl.min_energy;
             res.best_log_z   = -cl.free_energy;
             res.cosets_found = std::max(num_cosets_in, fws.class_count);
+            if (fws.class_count >= 2u) {
+                double second_fe = std::numeric_limits<double>::infinity();
+                double second_e  = std::numeric_limits<double>::infinity();
+                for (std::uint32_t cid = 0u; cid < fws.class_count; ++cid) {
+                    if (cid == win_cid) continue;
+                    const auto& other = fws.classes[cid];
+                    if (other.free_energy < second_fe) second_fe = other.free_energy;
+                    if (other.min_energy < second_e)   second_e  = other.min_energy;
+                }
+                if (std::isfinite(cl.free_energy) && std::isfinite(second_fe)) {
+                    res.confidence_gap = sanitize_confidence(std::max(0.0, second_fe - cl.free_energy));
+                } else if (std::isfinite(cl.min_energy) && std::isfinite(second_e)) {
+                    res.confidence_gap = sanitize_confidence(std::max(0.0, second_e - cl.min_energy));
+                } else {
+                    res.confidence_gap = 0.0f;
+                }
+            } else {
+                const std::uint32_t conv_legs = std::max(conv_legs_in, cl.votes);
+                res.confidence_gap = unanimous_confidence(conv_legs, cl.min_energy);
+            }
             return true;
         }
         return false;
@@ -2919,15 +3099,45 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
         std::uint64_t obs_consensus_mask  = 0ULL;
         std::uint64_t obs_consensus_hash  = 0ULL;
         bool          obs_consensus_valid = true;
-        bool          all_members_bp_ok   = true;
-        std::uint32_t members_run         = 0u;
-        bool          consensus_stopped   = false;
-        bool          race_interleaved    = false;
-        std::uint32_t race_rounds         = 0u;
-        bool          astar_triggered     = false;
-        std::uint32_t astar_expansions    = 0u;
-        std::uint32_t astar_solutions     = 0u;
-        bool          have_post_snap      = false;
+        bool          all_members_bp_ok      = true;
+        std::uint32_t members_run            = 0u;
+        std::uint32_t converged_bp_legs      = 0u;
+        bool          consensus_stopped      = false;
+        bool          unanimous_cons_stopped = false;
+        bool          race_interleaved       = false;
+        std::uint32_t race_rounds            = 0u;
+        bool          astar_triggered        = false;
+        std::uint32_t astar_expansions       = 0u;
+        std::uint32_t astar_solutions        = 0u;
+        bool          have_post_snap         = false;
+
+        // Scale-aware energy guard for unanimous K-leg consensus early exit.
+        const double max_early_energy = [&]() noexcept -> double {
+            if (config_.fast_cons_max_energy > 0.0) {
+                return config_.fast_cons_max_energy;
+            }
+            if (!use_feed || !fast_conf_exit_enabled_ || config_.fast_cons_min_legs == 0u) {
+                return 0.0;
+            }
+            double mean_e = 0.0;
+            double var_e  = 0.0;
+            for (std::size_t v = 0u; v < n; ++v) {
+                const double llr = std::fabs(ws_.orig_prior_d[v]);
+                if (llr >= 35.0) continue;
+                const double ex = std::exp(-llr);
+                const double p  = ex / (1.0 + ex);
+                mean_e += p * llr;
+                var_e  += p * (1.0 - p) * llr * llr;
+            }
+            const double std_e = std::sqrt(std::max(0.0, var_e));
+            if (config_.fast_cons_min_legs <= 3u) {
+                return std::max(35.0, mean_e + 2.5 * std_e);
+            }
+            if (config_.fast_cons_min_legs <= 5u) {
+                return std::max(30.0, mean_e + 1.8 * std_e);
+            }
+            return std::max(25.0, mean_e + 1.2 * std_e);
+        }();
         if (ws_.astar_beam_cap > 0u) {
             std::fill_n(ws_.astar_post_snap.data(), n, 0.0f);
         }
@@ -2997,6 +3207,23 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                                            std::popcount(feed_class_member_mask[best_cid][1]));
             return (fws.classes[best_cid].votes >= config_.feed_votes) &&
                    (distinct_m >= min_members);
+        };
+
+        auto unanimous_cons_reached = [&]() noexcept -> bool {
+            if (!use_feed || !fast_conf_exit_enabled_ || config_.fast_cons_min_legs == 0u) {
+                return false;
+            }
+            if (converged_bp_legs < config_.fast_cons_min_legs) {
+                return false;
+            }
+            if (has_observables()) {
+                if (fws.class_count != 1u) return false;
+                if (use_coset_lse && num_cosets != 1u) return false;
+            } else {
+                if (ens_unique != 1u) return false;
+            }
+            const double best_e = (fws.class_count > 0u) ? fws.classes[0].min_energy : ens_best_cost;
+            return std::isfinite(best_e) && (best_e <= max_early_energy);
         };
 
         // Helper: fill ws_.prior_f for a given ensemble member deterministically.
@@ -3209,8 +3436,7 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
 
                 if (s1_ok) {
                     // Cluster-Norm Confidence Switching Gate on member 0 Stage-1 convergence.
-                    // Skipped when enable_feed is active so FEED Stages 2-4 evaluate lowered saddle points.
-                    if (!use_feed && member == 0u && config_.confidence_max_cluster > 0u) {
+                    if (member == 0u && !use_feed && config_.confidence_max_cluster > 0u) {
                         const bool gate_pass = eval_confidence_gate(
                             ws_.hard, ws_.posterior, conf_max_cl, conf_min_mg);
                         res.confidence_max_cluster_wt = conf_max_cl;
@@ -3235,17 +3461,55 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                             res.ensemble_members_run       = 1u;
                             res.race_interleaved           = false;
                             res.race_rounds                = 0u;
+                            res.confidence_gap             = unanimous_confidence(1u, exact_w);
+                            return res;
+                        }
+                    } else if (member == 0u && use_feed && fast_conf_exit_enabled_ &&
+                               config_.fast_conf_max_cluster > 0u &&
+                               st.s1_iters <= config_.fast_conf_max_iters) {
+                        double fc_min_nb = 0.0;
+                        const bool fc_pass = eval_fast_conf_gate(
+                            ws_.hard, ws_.posterior, conf_max_cl, conf_min_mg, fc_min_nb);
+                        res.confidence_max_cluster_wt = conf_max_cl;
+                        res.confidence_min_margin     = conf_min_mg;
+                        if (fc_pass) {
+                            conf_short_circuited = true;
+                            const double exact_w = compute_abs_llr_weight_d(ws_.hard, ws_.orig_prior_d);
+                            std::copy_n(ws_.hard.data(), n, correction_out.data());
+                            res.converged                  = true;
+                            res.confidence_short_circuited = true;
+                            res.stage                      = DecodeStage::Stage1;
+                            res.stage1_iters               = st.s1_iters;
+                            res.total_iters                = st.s1_iters;
+                            res.total_flips                = st.flips;
+                            res.solutions_found            = 1u;
+                            res.total_candidates_found     = 1u;
+                            res.unique_solutions           = 1u;
+                            res.best_weight                = exact_w;
+                            res.best_log_z                 = -exact_w;
+                            res.cosets_found               = has_observables() ? 1u : 0u;
+                            res.ensemble_best_member       = 0u;
+                            res.ensemble_members_run       = 1u;
+                            res.race_interleaved           = false;
+                            res.race_rounds                = 0u;
+                            res.confidence_gap             = unanimous_confidence(1u, exact_w);
                             return res;
                         }
                     }
 
                     ++st.solutions;
+                    ++converged_bp_legs;
                     st.converged_bp = true;
                     std::uint64_t om = 0ULL, oh = 0ULL;
                     record_ens_candidate(ws_.hard, DecodeStage::Stage1, member, &om, &oh);
                     st.obs_init = true;
                     st.obs_mask = om;
                     st.obs_hash = oh;
+                    if (unanimous_cons_reached()) {
+                        unanimous_cons_stopped = true;
+                        consensus_stopped      = true;
+                        break;
+                    }
                 }
 
                 simd::clamp_f32(st.prev_posterior.data(), ws_.posterior.data(), n, rclip);
@@ -3263,8 +3527,10 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
 
             // Phase B: Round-robin interleaved leg slicing across all active members.
             bool any_active = false;
-            for (std::uint32_t member = 0; member < eff_ens; ++member) {
-                if (!ws_.race_states[member].done) { any_active = true; break; }
+            if (!unanimous_cons_stopped) {
+                for (std::uint32_t member = 0; member < eff_ens; ++member) {
+                    if (!ws_.race_states[member].done) { any_active = true; break; }
+                }
             }
 
             while (any_active) {
@@ -3296,9 +3562,14 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                                                        st.best_syn_wt, st.solutions, member, &om, &oh);
                         if (ok) {
                             st.converged_bp = true;
+                            ++converged_bp_legs;
                             if (!st.obs_init) { st.obs_init = true; st.obs_mask = om; st.obs_hash = oh; }
                             else if (oh != st.obs_hash || (ws_.obs_words <= 1u && om != st.obs_mask)) {
                                 st.obs_agreed = false;
+                            }
+                            if (unanimous_cons_reached()) {
+                                unanimous_cons_stopped = true;
+                                consensus_stopped      = true;
                             }
                         } else if (st.solutions == 0u) {
                             if (st.best_syn_wt >= wt_before) ++st.stagnant_legs;
@@ -3306,7 +3577,8 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                         }
                     }
 
-                    while (slice_used < slice && st.legs_done < st.effective_num_sets && st.solutions < stop_target) {
+                    while (!unanimous_cons_stopped && slice_used < slice &&
+                           st.legs_done < st.effective_num_sets && st.solutions < stop_target) {
                         if (st.stag_limit > 0u && st.stagnant_legs >= st.stag_limit && st.solutions == 0u) {
                             st.done = true;
                             break;
@@ -3324,9 +3596,15 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                                                        st.best_syn_wt, st.solutions, member, &om, &oh);
                         if (ok) {
                             st.converged_bp = true;
+                            ++converged_bp_legs;
                             if (!st.obs_init) { st.obs_init = true; st.obs_mask = om; st.obs_hash = oh; }
                             else if (oh != st.obs_hash || (ws_.obs_words <= 1u && om != st.obs_mask)) {
                                 st.obs_agreed = false;
+                            }
+                            if (unanimous_cons_reached()) {
+                                unanimous_cons_stopped = true;
+                                consensus_stopped      = true;
+                                break;
                             }
                         } else if (st.solutions == 0u) {
                             if (st.best_syn_wt >= wt_before) ++st.stagnant_legs;
@@ -3336,6 +3614,11 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
 
                     tot_s2_iters += (st.s2_iters - prev_s2);
                     tot_flips    += (st.flips - prev_flips);
+
+                    if (unanimous_cons_stopped) {
+                        any_active = false;
+                        break;
+                    }
 
                     // Save per-member lightweight state.
                     std::copy_n(ws_.prev_posterior.data(), n, st.prev_posterior.data());
@@ -3385,11 +3668,12 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
             }
 
             // Phase C: Stage-3a/3b OSD-CS fallback for any member with zero BP/Relay solutions.
-            for (std::uint32_t member = 0; member < eff_ens; ++member) {
-                auto& st = ws_.race_states[member];
-                if (st.solutions > 0u) continue;
-                all_members_bp_ok = false;
-                if (!config_.stage3.enabled) continue;
+            if (!unanimous_cons_stopped) {
+                for (std::uint32_t member = 0; member < eff_ens; ++member) {
+                    auto& st = ws_.race_states[member];
+                    if (st.solutions > 0u) continue;
+                    all_members_bp_ok = false;
+                    if (!config_.stage3.enabled) continue;
                 std::copy_n(st.prior_f.data(), n, ws_.prior_f.data());
                 std::copy_n(st.posterior.data(), n, ws_.posterior.data());
                 std::copy_n(st.best_posterior.data(), n, ws_.best_posterior.data());
@@ -3411,6 +3695,7 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                         record_ens_candidate(ws_.member_corr, DecodeStage::Stage3b, member);
                     }
                 }
+            }
             }
         } else {
             // ---- Sequential Ensemble Path (race_slice_legs == 0) ----
@@ -3444,7 +3729,7 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                     have_post_snap = true;
                 }
                 if (s1_ok) {
-                    if (!use_feed && member == 0u && config_.confidence_max_cluster > 0u) {
+                    if (member == 0u && !use_feed && config_.confidence_max_cluster > 0u) {
                         std::uint32_t conf_max_cl = 0u;
                         double conf_min_mg = 0.0;
                         const bool gate_pass = eval_confidence_gate(
@@ -3468,11 +3753,49 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                             res.cosets_found               = has_observables() ? 1u : 0u;
                             res.ensemble_best_member       = 0u;
                             res.ensemble_members_run       = 1u;
+                            res.confidence_gap             = unanimous_confidence(1u, exact_w);
+                            return res;
+                        }
+                    } else if (member == 0u && use_feed && fast_conf_exit_enabled_ &&
+                               config_.fast_conf_max_cluster > 0u &&
+                               m_s1_iters <= config_.fast_conf_max_iters) {
+                        std::uint32_t conf_max_cl = 0u;
+                        double conf_min_mg = 0.0;
+                        double fc_min_nb = 0.0;
+                        const bool fc_pass = eval_fast_conf_gate(
+                            ws_.hard, ws_.posterior, conf_max_cl, conf_min_mg, fc_min_nb);
+                        res.confidence_max_cluster_wt = conf_max_cl;
+                        res.confidence_min_margin     = conf_min_mg;
+                        if (fc_pass) {
+                            const double exact_w = compute_abs_llr_weight_d(ws_.hard, ws_.orig_prior_d);
+                            std::copy_n(ws_.hard.data(), n, correction_out.data());
+                            res.converged                  = true;
+                            res.confidence_short_circuited = true;
+                            res.stage                      = DecodeStage::Stage1;
+                            res.stage1_iters               = m_s1_iters;
+                            res.total_iters                = m_s1_iters;
+                            res.total_flips                = m_flips;
+                            res.solutions_found            = 1u;
+                            res.total_candidates_found     = 1u;
+                            res.unique_solutions           = 1u;
+                            res.best_weight                = exact_w;
+                            res.best_log_z                 = -exact_w;
+                            res.cosets_found               = has_observables() ? 1u : 0u;
+                            res.ensemble_best_member       = 0u;
+                            res.ensemble_members_run       = 1u;
+                            res.confidence_gap             = unanimous_confidence(1u, exact_w);
                             return res;
                         }
                     }
                     ++m_solutions;
+                    ++converged_bp_legs;
                     record_ens_candidate(ws_.hard, DecodeStage::Stage1, member);
+                    if (unanimous_cons_reached()) {
+                        unanimous_cons_stopped = true;
+                        consensus_stopped      = true;
+                        tot_flips             += m_flips;
+                        break;
+                    }
                 }
 
                 if (config_.relay.enabled && config_.relay.num_sets > 0 && m_solutions < stop_target) {
@@ -3483,9 +3806,15 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                     if (config_.relay.pre_iter > 0) {
                         const std::uint32_t wt_before = m_best_syn_wt;
                         std::fill_n(ws_.gamma.data(), n, static_cast<MsgScalar>(config_.relay.gamma0));
-                        (void)run_single_leg(config_.relay.pre_iter, m_s2_iters, m_flips,
-                                             m_best_syn_wt, m_solutions, member, nullptr, nullptr);
-                        if (m_solutions == 0 && m_best_syn_wt >= wt_before) {
+                        const bool pre_ok = run_single_leg(config_.relay.pre_iter, m_s2_iters, m_flips,
+                                                           m_best_syn_wt, m_solutions, member, nullptr, nullptr);
+                        if (pre_ok) {
+                            ++converged_bp_legs;
+                            if (unanimous_cons_reached()) {
+                                unanimous_cons_stopped = true;
+                                consensus_stopped      = true;
+                            }
+                        } else if (m_solutions == 0 && m_best_syn_wt >= wt_before) {
                             ++stagnant_legs;
                         } else if (m_solutions == 0) {
                             stagnant_legs = 0;
@@ -3493,7 +3822,7 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                     }
 
                     for (std::uint32_t leg = 0;
-                         leg < effective_num_sets && m_solutions < stop_target;
+                         !unanimous_cons_stopped && leg < effective_num_sets && m_solutions < stop_target;
                          ++leg) {
                         if (stag_limit > 0 && stagnant_legs >= stag_limit && m_solutions == 0) {
                             break;
@@ -3503,9 +3832,16 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                         for (std::size_t v = 0; v < n; ++v) {
                             ws_.gamma[v] = static_cast<MsgScalar>(ws_.rng.next_uniform(g_lo, g_hi));
                         }
-                        (void)run_single_leg(config_.relay.set_max_iter, m_s2_iters, m_flips,
-                                             m_best_syn_wt, m_solutions, member, nullptr, nullptr);
-                        if (m_solutions == 0) {
+                        const bool leg_ok = run_single_leg(config_.relay.set_max_iter, m_s2_iters, m_flips,
+                                                           m_best_syn_wt, m_solutions, member, nullptr, nullptr);
+                        if (leg_ok) {
+                            ++converged_bp_legs;
+                            if (unanimous_cons_reached()) {
+                                unanimous_cons_stopped = true;
+                                consensus_stopped      = true;
+                                break;
+                            }
+                        } else if (m_solutions == 0) {
                             if (m_best_syn_wt >= wt_before) ++stagnant_legs;
                             else stagnant_legs = 0;
                         }
@@ -3514,6 +3850,10 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
 
                 tot_s2_iters += m_s2_iters;
                 tot_flips    += m_flips;
+
+                if (unanimous_cons_stopped) {
+                    break;
+                }
 
                 // Per-member Stage-3 OSD-CS fallback if this member did not find a valid Stage-1/2 solution.
                 if (m_solutions == 0) {
@@ -3555,6 +3895,7 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
         //   (a) Stage-2 Relay-BP + Stage-3a/3b failed to find any valid solution, OR
         //   (b) accuracy_mode && Coset LSE has >= 2 competing observable cosets.
         const bool astar_should_run =
+            !unanimous_cons_stopped &&
             (ws_.astar_beam_cap > 0u) && config_.stage3.enabled &&
             (!ens_best_found || (acc_mode && use_coset_lse && num_cosets >= 2u));
         if (astar_should_run) {
@@ -3609,23 +3950,27 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
 
         // ---- v7.1.0 FEED Stages 3 & 4 (Disjoint-Fragment Recombination + Free Energy Selector) ----
         if (use_feed) {
-            if (feed_finalize(members_run, num_cosets)) {
+            if (feed_finalize(members_run, num_cosets, converged_bp_legs, unanimous_cons_stopped)) {
                 return res;
             }
         }
 
         if (use_coset_lse && num_cosets > 0u) {
-            double win_lz = -std::numeric_limits<double>::infinity();
-            double win_w  = std::numeric_limits<double>::infinity();
+            double win_lz  = -std::numeric_limits<double>::infinity();
+            double win_w   = std::numeric_limits<double>::infinity();
+            double win_gap = -1.0;
             DecodeStage win_st = DecodeStage::None;
             std::uint32_t win_mem = 0u;
-            if (pick_winning_coset(correction_out.first(n), win_lz, win_w, win_st, win_mem)) {
+            if (pick_winning_coset(correction_out.first(n), win_lz, win_w, win_gap, win_st, win_mem)) {
                 res.converged            = true;
                 res.stage                = win_st;
                 res.best_weight          = win_w;
                 res.best_log_z           = win_lz;
                 res.ensemble_best_member = win_mem;
                 maybe_light_descent();
+                res.confidence_gap = (win_gap >= 0.0)
+                    ? sanitize_confidence(win_gap)
+                    : unanimous_confidence(std::max(1u, converged_bp_legs), res.best_weight);
                 return res;
             }
         }
@@ -3638,12 +3983,14 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
             res.best_log_z           = -ens_best_cost;
             res.ensemble_best_member = ens_best_mem;
             maybe_light_descent();
+            res.confidence_gap = unanimous_confidence(std::max(1u, converged_bp_legs), res.best_weight);
             return res;
         }
 
         std::copy_n(ws_.best_syn_hard.data(), n, correction_out.data());
-        res.converged = false;
-        res.stage     = DecodeStage::None;
+        res.converged      = false;
+        res.stage          = DecodeStage::None;
+        res.confidence_gap = 0.0f;
         return res;
     }
 
@@ -3714,6 +4061,7 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                 res.best_weight = (matched_v == kInvalidIndex)
                     ? 0.0
                     : clip_d(prior_llrs[matched_v], clip_d_v);
+                res.confidence_gap = sanitize_confidence(res.best_weight);
                 return res;
             }
             // In accuracy_mode, record Stage-0 weight-1 hit as a candidate and keep searching.
@@ -3759,6 +4107,7 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
             res.solutions_found        = 1;
             res.total_candidates_found = 1;
             res.best_weight            = compute_map_cost(ws_.hard, ws_.prior_f);
+            res.confidence_gap         = unanimous_confidence(1u, res.best_weight);
             return res;
         }
         // v5.0.0 Cluster-Norm Confidence Switching Gate (arXiv:2611.21906).
@@ -3782,6 +4131,34 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                 res.best_weight                = exact_w;
                 res.best_log_z                 = -exact_w;
                 res.cosets_found               = has_observables() ? 1u : 0u;
+                res.confidence_gap             = unanimous_confidence(1u, exact_w);
+                return res;
+            }
+        } else if (use_feed && fast_conf_exit_enabled_ &&
+                   config_.fast_conf_max_cluster > 0u &&
+                   s1_iters <= config_.fast_conf_max_iters) {
+            std::uint32_t conf_max_cl = 0u;
+            double conf_min_mg = 0.0;
+            double fc_min_nb = 0.0;
+            const bool fc_pass = eval_fast_conf_gate(
+                ws_.hard, ws_.posterior, conf_max_cl, conf_min_mg, fc_min_nb);
+            res.confidence_max_cluster_wt = conf_max_cl;
+            res.confidence_min_margin     = conf_min_mg;
+            if (fc_pass) {
+                const Scalar exact_w = !ws_.orig_prior_d.empty()
+                    ? compute_abs_llr_weight_d(ws_.hard, ws_.orig_prior_d)
+                    : compute_map_cost(ws_.hard, ws_.prior_f);
+                std::copy_n(ws_.hard.data(), n, correction_out.data());
+                res.converged                  = true;
+                res.confidence_short_circuited = true;
+                res.stage                      = DecodeStage::Stage1;
+                res.solutions_found            = 1u;
+                res.total_candidates_found     = 1u;
+                res.unique_solutions           = 1u;
+                res.best_weight                = exact_w;
+                res.best_log_z                 = -exact_w;
+                res.cosets_found               = has_observables() ? 1u : 0u;
+                res.confidence_gap             = unanimous_confidence(1u, exact_w);
                 return res;
             }
         }
@@ -3941,33 +4318,38 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
 
     // v7.1.0 FEED Stages 3 & 4 on single-decoder path (when enable_feed=true, ensemble_size=1).
     if (use_feed && fws.pool_count > 0u) {
-        if (feed_finalize(1u, num_cosets)) {
+        if (feed_finalize(1u, num_cosets, res.solutions_found, false)) {
             return res;
         }
     }
 
     res.cosets_found = num_cosets;
     if (use_coset_lse && num_cosets > 0u) {
-        double win_lz = -std::numeric_limits<double>::infinity();
-        double win_w  = std::numeric_limits<double>::infinity();
+        double win_lz  = -std::numeric_limits<double>::infinity();
+        double win_w   = std::numeric_limits<double>::infinity();
+        double win_gap = -1.0;
         DecodeStage win_st = DecodeStage::None;
         std::uint32_t win_mem = 0u;
-        if (pick_winning_coset(correction_out.first(n), win_lz, win_w, win_st, win_mem)) {
+        if (pick_winning_coset(correction_out.first(n), win_lz, win_w, win_gap, win_st, win_mem)) {
             res.converged            = true;
             res.stage                = win_st;
             res.best_weight          = win_w;
             res.best_log_z           = win_lz;
             res.ensemble_best_member = win_mem;
+            res.confidence_gap = (win_gap >= 0.0)
+                ? sanitize_confidence(win_gap)
+                : unanimous_confidence(std::max(1u, res.solutions_found), win_w);
             return res;
         }
     }
 
     if (best_found) {
         std::copy_n(ws_.best_hard.data(), n, correction_out.data());
-        res.converged   = true;
-        res.stage       = best_stage;
-        res.best_weight = best_cost;
-        res.best_log_z  = -best_cost;
+        res.converged      = true;
+        res.stage          = best_stage;
+        res.best_weight    = best_cost;
+        res.best_log_z     = -best_cost;
+        res.confidence_gap = unanimous_confidence(std::max(1u, res.solutions_found), best_cost);
         return res;
     }
 
@@ -3984,6 +4366,7 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                 res.best_log_z             = -res.best_weight;
                 res.solutions_found        = 1;
                 res.total_candidates_found = 1;
+                res.confidence_gap         = unanimous_confidence(1u, res.best_weight);
                 return res;
             }
         }
@@ -4002,6 +4385,7 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                 res.best_log_z             = -res.best_weight;
                 res.solutions_found        = 1;
                 res.total_candidates_found = 1;
+                res.confidence_gap         = unanimous_confidence(1u, res.best_weight);
                 return res;
             }
         }
@@ -4021,40 +4405,46 @@ DecodeResult RelayBPDecoder::decode(std::span<const Bit> syndrome,
                     record_solution(cand, DecodeStage::Stage3c);
                 });
             if (use_feed && fws.pool_count > 0u) {
-                if (feed_finalize(1u, num_cosets)) {
+                if (feed_finalize(1u, num_cosets, res.solutions_found, false)) {
                     return res;
                 }
             }
             res.cosets_found = num_cosets;
             if (use_coset_lse && num_cosets > 0u) {
-                double win_lz = -std::numeric_limits<double>::infinity();
-                double win_w  = std::numeric_limits<double>::infinity();
+                double win_lz  = -std::numeric_limits<double>::infinity();
+                double win_w   = std::numeric_limits<double>::infinity();
+                double win_gap = -1.0;
                 DecodeStage win_st = DecodeStage::None;
                 std::uint32_t win_mem = 0u;
-                if (pick_winning_coset(correction_out.first(n), win_lz, win_w, win_st, win_mem)) {
+                if (pick_winning_coset(correction_out.first(n), win_lz, win_w, win_gap, win_st, win_mem)) {
                     res.converged            = true;
                     res.stage                = win_st;
                     res.best_weight          = win_w;
                     res.best_log_z           = win_lz;
                     res.ensemble_best_member = win_mem;
+                    res.confidence_gap = (win_gap >= 0.0)
+                        ? sanitize_confidence(win_gap)
+                        : unanimous_confidence(std::max(1u, res.solutions_found), win_w);
                     return res;
                 }
             }
             if (best_found) {
                 std::copy_n(ws_.best_hard.data(), n, correction_out.data());
-                res.converged   = true;
-                res.stage       = best_stage;
-                res.best_weight = best_cost;
-                res.best_log_z  = -best_cost;
+                res.converged      = true;
+                res.stage          = best_stage;
+                res.best_weight    = best_cost;
+                res.best_log_z     = -best_cost;
+                res.confidence_gap = unanimous_confidence(std::max(1u, res.solutions_found), best_cost);
                 return res;
             }
         }
     }
 
     std::copy_n(ws_.best_syn_hard.data(), n, correction_out.data());
-    res.converged   = false;
-    res.stage       = DecodeStage::None;
-    res.total_flips = flips;
+    res.converged      = false;
+    res.stage          = DecodeStage::None;
+    res.total_flips    = flips;
+    res.confidence_gap = 0.0f;
     return res;
 }
 
