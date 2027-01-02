@@ -88,17 +88,17 @@ Verified locally on SHA-256-pinned `v0.2.0` DEMs (`X+Z` pooled, Ryzen 5 8600G `A
   - **`nuclear`** (`--preset nuclear` / `qldpc_nuclear_config()` / Sinter `"qldpc_fusion_nuclear"`): exact v5.0.0 `nuclear` generator (`ensemble_size=8`, `race_slice_legs=8`, `pre_iter=60`, `num_sets=120`, `set_max_iter=50`, `stop_nconv=15`, `leg_stagnation_limit=120`, `osd_cs_order=7`, `consensus_early_stop=3`, `astar_beam_width=32`) + `enable_feed=1`, `feed_votes=7`.
 - **Packaging, CI Wheels & Citation**:
   - Installable pure-stdlib Python package (`pyproject.toml` with SPDX `license = "AGPL-3.0-only"`, `MANIFEST.in`, `setup.py`, `python/qldpc_fusion/`) exporting all 6 decoders: `qldpc_fusion`, `qldpc_fusion_window`, `qldpc_fusion_feed`, `qldpc_fusion_realtime`, `qldpc_fusion_challenge`, and `qldpc_fusion_nuclear`; `scripts/qldpc_sinter.py` delegates to it.
-  - Supports portable builds via `QLDPC_PORTABLE=1` (omits `-march=native`). Includes `CITATION.cff`, `.github/workflows/ci.yml`, and `.github/workflows/wheels.yml` (`pypa/cibuildwheel`, `cp312-manylinux_2_28_x86_64`, `QLDPC_PORTABLE=1`).
+  - Supports portable builds via `QLDPC_PORTABLE=1` (omits `-march=native`). Includes `CITATION.cff`, `.github/workflows/ci.yml`, and `.github/workflows/wheels.yml` (`pypa/cibuildwheel`, `py3-none-manylinux_2_28_x86_64`, `QLDPC_RUNTIME_DISPATCH=1`).
 
 ## Dual Licensing
 - **Open Source (`AGPL-3.0-only`)**: `qLDPC-Fusion` is free and open-source under the GNU Affero General Public License v3.0 (`LICENSE`), including for academic research, benchmarking, and open-source projects (such as Unitary Foundation challenges).
 - **Commercial License**: For proprietary, closed-source, or internal commercial deployment without AGPL-3.0-only copyleft obligations, a separate commercial license is available upon request from the maintainers.
 
-## Build, Test & Run Commands (v7.1.0)
+## Build, Test & Run Commands (v7.3.0)
 ```bash
 # Make (Release -O3 -march=native, zero dependencies, pthread only)
 make -j            # builds build/qldpc_bench & build/qldpc_tests
-make shared        # builds build/libqldpc_fusion.so (C ABI v7.1.0)
+make shared        # builds build/libqldpc_fusion.so (C ABI v7.3.0)
 make test          # runs all 520 unit tests
 
 # Portable build (no -march=native, suitable for redistribution / CI)
@@ -139,7 +139,7 @@ python3 scripts/compare_baselines.py --code bb144 --shots 2000 --p 0.03 --osd-cs
 python3 scripts/compare_baselines.py --dem data/rotated_surface_d5_r5.dem --shots 2000 --osd-cs10
 ```
 
-See `FORENSIC_AUDIT.md` for v7.1.0 verification results (520/520 tests under Release `AVX-512F`, `AVX2`, and ASan/UBSan/LSan `Scalar`, plus zero-warning `QLDPC_PORTABLE=1`), measured Surface d5 `.b8` benchmark numbers across all 5 presets, historical v2.0–v7.0 audit entries, and L1/L2/L3 cache footprint breakdown.
+See `FORENSIC_AUDIT.md` for full forensic audit history (v7.3.0 verified at 1,477/1,477 C++ tests + 41/41 confidence + 27/27 dispatch tests under Release `AVX-512F`, `AVX2`, and ASan/UBSan/LSan `Scalar`, plus zero-warning `QLDPC_PORTABLE=1`), measured Surface d5 `.b8` benchmark numbers across all 5 presets, historical v2.0–v7.0 audit entries, and L1/L2/L3 cache footprint breakdown.
 
 ## Measured Ablation Highlights (`BB_[[144,12,12]]`, Depolarizing, `-O3 -march=native`)
 | p | Pipeline | LER | Conv% | S0/S1/S2/S3a/S3b (%) | avg (µs) | p50 (µs) | p99 (µs) | p99.9 (µs) |
